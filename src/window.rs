@@ -481,6 +481,8 @@ struct TerminalLaunch {
     cwd: String,
     follow: bool,
     size: Option<(u16, u16)>,
+    /// A line typed into the terminal as it starts, then Enter.
+    typed: Option<String>,
 }
 
 struct FreshLaunch<'a> {
@@ -2981,7 +2983,7 @@ impl AppWindow {
                 "herdr.launch": launch.pane,
             });
             let result = run_following_folder(launch.cwd.clone(), launch.follow, on, |cwd| {
-                let run = |argv, cwd| core.run(argv, cwd, labels.clone(), on, launch.size, display.clone());
+                let run = |argv, cwd| core.run(argv, cwd, labels.clone(), on, launch.size, display.clone(), launch.typed.as_deref());
                 match run(argv.to_vec(), cwd.clone()) {
                     // A machine without sh may have PowerShell instead.
                     Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh")
@@ -3133,7 +3135,7 @@ impl AppWindow {
                 tab_name: ctx_name.unwrap_or_default().trim().to_owned(),
             },
             argv: Self::agent_argv(argv, task, on),
-            machine, space, tab: ctx, pane, focus, cwd: folder, follow, size,
+            machine, space, tab: ctx, pane, focus, cwd: folder, follow, size, typed: None,
         }
     }
 
@@ -3151,7 +3153,7 @@ impl AppWindow {
         Ok(TerminalLaunch {
             target: LaunchTarget::Tab { name: name.trim().to_owned() },
             argv: Self::agent_argv(argv, task, on.as_deref()),
-            machine: on, space, tab: ctx, pane, focus, cwd: folder, follow, size,
+            machine: on, space, tab: ctx, pane, focus, cwd: folder, follow, size, typed: None,
         })
     }
 
@@ -3185,6 +3187,7 @@ impl AppWindow {
         address.and_then(|a| a.split_once('/').map(|(m, _)| m.to_owned())).or_else(|| self.machine_of(space))
     }
 
+    /// A terminal beside the target, in `folder` (default: where the target is now).
     fn prepare_split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<TerminalLaunch, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
@@ -3201,7 +3204,7 @@ impl AppWindow {
             .and_then(|_| self.initial_size(&root, &new, window));
         Ok(TerminalLaunch {
             target: LaunchTarget::Split { target, axis },
-            machine: on, space, tab: ctx, pane: new, focus: true, argv, cwd, follow, size,
+            machine: on, space, tab: ctx, pane: new, focus: true, argv, cwd, follow, size, typed: None,
         })
     }
 
@@ -3442,6 +3445,15 @@ impl AppWindow {
         args.get("argv").and_then(|v| serde_json::from_value(v.clone()).ok())
     }
 
+    /// `type`, a line typed into a new terminal as it starts: text, or absent.
+    fn typed(args: &Value) -> Result<Option<&str>, String> {
+        match args.get("type") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(line)) => Ok(Some(line)),
+            Some(other) => Err(format!("type is a line of text to type, not {other}")),
+        }
+    }
+
     fn arg<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
         args.get(k).and_then(Value::as_str)
     }
@@ -3589,7 +3601,11 @@ impl AppWindow {
             Self::argv(args),
             Self::arg(args, "task"),
         );
-        let launch = match name {
+        let with_mod = matches!(name, "tab.new" | "pane.split") && Self::arg(args, "mod").is_some();
+        if with_mod && Self::typed(args)?.is_some() {
+            return Err(format!("{name}: a mod has no terminal to type into: give mod or type, not both"));
+        }
+        let mut launch = match name {
             "space.new" => {
                 let (title, folder, argv, task) = tab_args();
                 let focus = Self::focus(args).ok_or("space.new focus is true or false")?;
@@ -3607,7 +3623,7 @@ impl AppWindow {
                 }
             }
             "pane.split" if Self::arg(args, "mod").is_none() => {
-                self.prepare_split(Self::owned(args, "pane"), Self::split_axis(args)?, Self::argv(args), None, window)?
+                self.prepare_split(Self::owned(args, "pane"), Self::split_axis(args)?, Self::argv(args), Self::owned(args, "folder"), window)?
             }
             "terminal.open" => {
                 let folder = Self::owned(args, "folder");
@@ -3625,6 +3641,7 @@ impl AppWindow {
             }
             _ => return Ok(None),
         };
+        launch.typed = Self::typed(args)?.map(str::to_owned);
         Ok(Some(launch))
     }
 
@@ -10636,5 +10653,17 @@ export default class Probe extends View { render() { return div().child("probe")
             "popup lost its left margin: left = {:?}",
             bounds.left(),
         );
+    }
+
+    #[test]
+    fn a_line_to_type_is_text_or_absent_never_quietly_dropped() {
+        use serde_json::json;
+        let typed = |a| super::AppWindow::typed(&a).map(|t| t.map(str::to_owned));
+        assert_eq!(typed(json!({ "type": "hx ." })), Ok(Some("hx .".into())));
+        assert_eq!(typed(json!({})), Ok(None));
+        assert_eq!(typed(json!({ "type": null })), Ok(None));
+        for bad in [json!({ "type": 7 }), json!({ "type": ["hx"] })] {
+            assert!(typed(bad.clone()).unwrap_err().contains("a line of text"), "{bad}");
+        }
     }
 }

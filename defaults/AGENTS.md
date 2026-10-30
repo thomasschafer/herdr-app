@@ -773,7 +773,7 @@ Target IDs (`id`, `pane`, `space`, `terminal`) must be strings. Other non-null
 types are rejected before a current-target default applies; null means omitted.
 The main ones:
 
-- Spaces: `space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}`
+- Spaces: `space.new {name?, folder?, tab?, argv?, task?, machine?, type?, focus?}`
   (machine: another machine from `hc machine ls`; omitted: the focused space's
   machine for keys and clicks, this computer for scripts; `""`: this computer.
   The space lives there, its tabs and splits stay there, and `spaces()` gives
@@ -784,7 +784,12 @@ The main ones:
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`,
   `space.last` (the space shown before this one; again: back).
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
-- Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
+  `type` (on every command that starts a terminal): a line typed into the new
+  terminal as it starts, then Enter, as if typed ahead: with no `argv` its shell
+  runs it as soon as it's ready, keeps it in its history and stays when it ends
+  (`pane.split {direction: "right", type: "hx ."}`). Plain text under 1024 bytes;
+  a newline or other control character fails the command.
+- Tabs: `tab.new {name?, space?, folder?, argv?, task?, type?, focus?}` (argv: an
   agent to run, task: its first message). Agents run in your interactive
   shell (including fish), which stays open after the agent exits. A terminal
   that exits with a nonzero code within two seconds of launch shows an error
@@ -802,8 +807,8 @@ The main ones:
   `tab.new` keeps the shown space and the target space's selected tab (with no
   space shown, the new space is shown), for work the person looks at later;
   such tabs go last in their space, in the order made. `focus` is a boolean.
-- Panes: `pane.split {direction: "right" | "down", pane?, argv? | mod?, props?}` (a new
-  terminal, or a mod pane), `pane.close {pane?}`,
+- Panes: `pane.split {direction: "right" | "down", pane?, argv?, folder?, type? | mod?, props?}` (a new
+  terminal, in folder or where the split pane is now, or a mod pane), `pane.close {pane?}`,
   `pane.zoom {pane?}`, `pane.focus {pane | terminal}`, `pane.go {direction}`,
   `pane.swap {pane?, direction | target}`, `pane.last` (the pane focused before this
   one in the tab, again: back; with no history yet, another pane of the tab),
@@ -832,7 +837,7 @@ The main ones:
   children and keeps children started with `--outlive-parent` running.
   On cores older than 0.1.13, Herdr ends hidden children too, stopping at
   children with a pane or `herdr.space` label.
-- Terminals: `terminal.open {argv?, folder?, place?, name?}` (`folder` sets the
+- Terminals: `terminal.open {argv?, folder?, place?, name?, type?}` (`folder` sets the
   starting directory for tabs and right/down splits, with or without `argv`),
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
   pane or `herdr.space` label; core still applies parent-lifetime rules),
