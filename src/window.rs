@@ -2238,7 +2238,7 @@ impl AppWindow {
         for pr in &m.spaces {
             for (ci, ctx) in pr.tabs.iter().enumerate() {
                 for p in ctx.root.panes() {
-                    let focused = m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
+                    let focused = m.active_id() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     // A mod pane: what it shows, no terminal.
                     if let Some(Content::Mod { name, .. }) = p.content() {
@@ -2264,7 +2264,7 @@ impl AppWindow {
                         "seq": a.map(|a| a.seq).unwrap_or(0),
                         "since": self.live.get(addr).and_then(crate::hc::agent_since),
                         "pinned": self.live.get(addr).and_then(|r| r.pointer("/labels/herdr.pinned")).and_then(Value::as_str).is_some_and(|v| !v.is_empty()),
-                        "focused": m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str()),
+                        "focused": m.active_id() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str()),
                     }));
                 }
             }
@@ -2944,7 +2944,7 @@ impl AppWindow {
 
     fn track_launch_view(&mut self) {
         let view = LaunchView {
-            space: self.model.active.clone(),
+            space: self.model.active_id().map(str::to_owned),
             tab: self.model.active_tab().map(|tab| tab.id.clone()),
             pane: self.focused_pane.clone(),
             block: self.focused_block.clone(),
@@ -3159,7 +3159,7 @@ impl AppWindow {
     fn add_new_tab(&mut self, space: &str, tab: Tab, focus: bool) {
         if focus {
             self.model.add_tab(space, tab);
-            self.model.active = Some(space.to_owned());
+            self.model.set_active(Some(space.to_owned()));
         } else {
             self.model.add_tab_unselected(space, tab);
         }
@@ -3636,7 +3636,7 @@ impl AppWindow {
         }
         let (title, hint, current) = match name {
             "space.rename" => {
-                let id = Self::owned(&args, "id").or_else(|| self.model.active.clone());
+                let id = Self::owned(&args, "id").or_else(|| self.model.active_id().map(str::to_owned));
                 let current = id.as_deref().and_then(|i| self.model.space(i)).map(|p| p.name.clone());
                 args["id"] = json!(id);
                 ("rename space", "empty: named after its folder", current)
@@ -3669,7 +3669,7 @@ impl AppWindow {
         match name {
             // ---- spaces
             "space.close" => {
-                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
+                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active_id().map(str::to_owned)) else { return self.fail("no space to close") };
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
                 if a.get("confirmed").and_then(Value::as_bool) != Some(true) {
                     if !person {
@@ -3684,7 +3684,7 @@ impl AppWindow {
                 self.close_terminals(addrs, cx);
             }
             "space.rename" => {
-                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to rename") };
+                let Some(id) = Self::owned(a, "id").or_else(|| self.model.active_id().map(str::to_owned)) else { return self.fail("no space to rename") };
                 let Some(name) = Self::arg(a, "name") else { return self.fail("space.rename needs name (empty: automatic)") };
                 let Some(p) = self.model.space_mut(&id) else { return self.fail(format!("no space {id:?}")) };
                 p.name = name.trim().to_owned();
@@ -3699,7 +3699,7 @@ impl AppWindow {
                     self.model.spaces.get(i.checked_sub(1)?).map(|p| p.id.clone())
                 });
                 match id.filter(|id| self.model.space(id).is_some()) {
-                    Some(id) => self.model.active = Some(id),
+                    Some(id) => self.model.set_active(Some(id)),
                     None => return self.fail("no such space"),
                 }
             }
@@ -3707,7 +3707,12 @@ impl AppWindow {
                 let n = self.model.spaces.len();
                 if let Some(i) = self.model.active_index().filter(|_| n > 0) {
                     let j = if name == "space.next" { (i + 1) % n } else { (i + n - 1) % n };
-                    self.model.active = Some(self.model.spaces[j].id.clone());
+                    self.model.set_active(Some(self.model.spaces[j].id.clone()));
+                }
+            }
+            "space.last" => {
+                if let Some(id) = self.model.previous_space().map(str::to_owned) {
+                    self.model.set_active(Some(id));
                 }
             }
             // ---- tabs
@@ -4778,7 +4783,7 @@ impl AppWindow {
                 "zoom": round(settings::zoom()),
                 "font_size": round(settings::font_size()),
                 "ui_font_size": round(settings::ui_font_size()),
-                "space": self.model.active,
+                "space": self.model.active_id(),
                 "tab": self.model.active_tab().map(|c| c.id.clone()),
                 "focused_pane": self.focused_pane,
                 "layout": self.layout_name,
@@ -4830,7 +4835,7 @@ impl AppWindow {
                         json!({ "id": c.id, "name": Model::tab_name(p, c), "active": Some(&c.id) == active.as_ref(), "settled": c.settled.is_some(), "terminals": terms })
                     })
                     .collect();
-                json!({ "id": p.id, "name": m.space_name(p, &home()), "folder": p.folder, "machine": p.machine, "active": m.active.as_deref() == Some(&p.id), "tabs": tabs })
+                json!({ "id": p.id, "name": m.space_name(p, &home()), "folder": p.folder, "machine": p.machine, "active": m.active_id() == Some(&p.id), "tabs": tabs })
             })
             .collect();
         json!({ "spaces": spaces, "recent": m.recent })
@@ -6369,10 +6374,8 @@ fn adopt_layout(model: &mut Model, addr: &str, space: &str, ctx: Option<&str>, f
     let pane = adoption_id(model, "p", addr);
     let ctx_id = ctx.map(str::to_owned).unwrap_or_else(|| adoption_id(model, "tb", addr));
     if model.space(space).is_none() {
-        let active = model.active.clone();
-        model.add_space(space, "", &folder(), Tab::new(&ctx_id, "", &pane, addr));
+        model.add_space_unshown(space, "", &folder(), Tab::new(&ctx_id, "", &pane, addr));
         model.space_mut(space).unwrap().machine = addr.split_once('/').map(|(m, _)| m.to_owned());
-        model.active = active.or_else(|| Some(space.to_owned()));
     } else if let Some(target) = model.tab(&ctx_id).and_then(|tab| tab.root.panes().last().map(|pane| pane.id.clone())) {
         let container = adoption_id(model, "s", addr);
         model.tab_mut(&ctx_id).unwrap().root.split(&target, Axis::Row, model::pane(&pane, addr), container);
@@ -6790,7 +6793,7 @@ mod tests {
         }
         model.add_space("local", "", "", crate::model::Tab::new("local-tab", "", "local-pane", "t1"));
         assert_eq!(super::new_space_machine(&json!({}), true, &model), None);
-        model.active = Some("remote".into());
+        model.set_active(Some("remote".into()));
         assert_eq!(super::new_space_machine(&json!({}), true, &model).as_deref(), Some("second"));
     }
 
@@ -8982,7 +8985,7 @@ export default class extends View {
             "id": "main", "type": "block", "content": { "tab": "active" }
         }));
         let shown = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| view.read_with(cx, |this, _| {
-            (this.model.active.clone().unwrap_or_default(), this.model.active_tab().map(|c| c.id.clone()).unwrap_or_default())
+            (this.model.active_id().unwrap_or_default().to_owned(), this.model.active_tab().map(|c| c.id.clone()).unwrap_or_default())
         }));
         let new_tab = |args: serde_json::Value, cx: &mut gpui::VisualTestContext| cx.update(|window, cx| view.update(cx, |this, cx| {
             // No core here: count its layout as read, as a connected core's would be.
