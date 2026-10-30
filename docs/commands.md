@@ -377,6 +377,11 @@ Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the fo
 |---|---|
 | `keys` | yes |
 | `terminal` | no |
+## `terminal.copy_mode`
+
+Copy mode in the focused terminal: vim keys move over its text and scrollback (h j k l, w b e, 0 ^ $, g G, H M L, { }, ctrl+u/d/b/f), v or V select, / and ? search (n, N), y or Enter copy and leave, Escape or q leave. keys.json's `copy_mode` section binds keys while it's on.
+
+No arguments.
 
 ## `terminal.paste`
 

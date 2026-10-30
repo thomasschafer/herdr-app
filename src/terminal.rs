@@ -3,6 +3,7 @@
 
 mod drag_paths;
 
+use crate::copy_mode::{CopyMode, Outcome};
 use crate::hc::{Core, Stream};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
 use ghostty_sys::*;
@@ -189,6 +190,10 @@ struct Grid {
     painted: Vec<PaintedRow>,
     /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
     painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
+    /// Copy mode, while it's on: its pins and search belong to this `vt`.
+    copy: Option<CopyMode>,
+    /// What copy mode shows this frame.
+    copy_view: Option<crate::copy_mode::View>,
 }
 
 pub struct TerminalView {
@@ -447,6 +452,8 @@ impl TerminalView {
                 track: None,
                 painted: Vec::new(),
                 painted_with: (0, Size::default(), font(""), 0, 0, false, false),
+                copy: None,
+                copy_view: None,
             })),
             focus: cx.focus_handle(),
             was_focused: false,
@@ -497,6 +504,8 @@ impl TerminalView {
             let (cols, rows) = g.fitted;
             // The core repaints the whole screen (and history) on attach.
             let cell = device_cell(g.cell, g.scale);
+            // Copy mode's pins are the old terminal's.
+            g.copy = None;
             g.vt = Vt::new(cols, rows);
             g.vt.resize(cols, rows, cell.0, cell.1);
             if self.search_open {
@@ -847,6 +856,10 @@ impl TerminalView {
     fn send(&self, bytes: &[u8]) {
         self.typed_at.set(Some(Instant::now()));
         let mut g = self.grid.borrow_mut();
+        // Input for the program (a paste, dropped files) ends copy mode.
+        if !bytes.is_empty() && let Some(c) = g.copy.take() {
+            c.finish(&mut g.vt, false);
+        }
         if let Some(ch) = g.channel
             && !bytes.is_empty()
         {
@@ -1035,10 +1048,60 @@ impl TerminalView {
         let Some(text) = self.grid.borrow().vt.selection_text() else {
             return false;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        #[cfg(target_os = "linux")]
-        cx.write_to_primary(ClipboardItem::new_string(text));
+        write_clipboard(text, cx);
         true
+    }
+
+    pub fn in_copy_mode(&self) -> bool {
+        self.grid.borrow().copy.is_some()
+    }
+
+    /// Copy mode: the keys move over the text and select it (`copy_mode.rs`).
+    /// Already on: it stays as it is. The find bar closes: copy mode has a
+    /// search of its own.
+    pub fn enter_copy_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_open {
+            self.close_search(window, cx);
+        }
+        {
+            let g = &mut *self.grid.borrow_mut();
+            if g.copy.is_none() {
+                g.copy = Some(CopyMode::enter(&mut g.vt));
+            }
+        }
+        self.copy_mode_moved(cx);
+    }
+
+    /// Ends copy mode; `yank`: its text goes to the clipboard first.
+    fn leave_copy_mode(&mut self, yank: bool, cx: &mut Context<Self>) {
+        let text = {
+            let g = &mut *self.grid.borrow_mut();
+            g.copy.take().and_then(|c| c.finish(&mut g.vt, yank))
+        };
+        if let Some(text) = text {
+            write_clipboard(text, cx);
+        }
+        self.copy_mode_moved(cx);
+    }
+
+    /// Copy mode may have changed the selection and scrolled: mods hear of both.
+    fn copy_mode_moved(&mut self, cx: &mut Context<Self>) {
+        self.selection_changed(cx);
+        self.publish_scroll_if_changed(cx);
+        cx.notify();
+    }
+
+    fn copy_mode_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let outcome = {
+            let g = &mut *self.grid.borrow_mut();
+            let c = g.copy.as_mut().expect("copy mode is on");
+            c.handle(&mut g.vt, &ev.keystroke)
+        };
+        match outcome {
+            Outcome::Stay => self.copy_mode_moved(cx),
+            Outcome::Exit => self.leave_copy_mode(false, cx),
+            Outcome::Yank => self.leave_copy_mode(true, cx),
+        }
     }
 
     fn copy_primary(&self, _cx: &mut Context<Self>) {
@@ -1111,6 +1174,9 @@ impl TerminalView {
     /// Opens the find bar inside this terminal view. Keeping the input entity
     /// here means its query and selection survive tab switches independently.
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.in_copy_mode() {
+            self.leave_copy_mode(false, cx);
+        }
         let reopening = !self.search_open;
         let input = if let Some(input) = self.search_input.clone() {
             input
@@ -1237,6 +1303,11 @@ impl TerminalView {
             // leak its keystrokes into the shell running in this terminal.
             return;
         }
+        if self.in_copy_mode() {
+            // Copy mode's keys never reach the program.
+            cx.stop_propagation();
+            return self.copy_mode_key(ev, cx);
+        }
         if self.send_key_event(ev, false, cx) {
             cx.stop_propagation();
         }
@@ -1265,7 +1336,10 @@ impl TerminalView {
             return;
         }
         let up = steps.y > 0;
-        if g.vt.mouse_tracking() {
+        if g.copy.is_some() {
+            // Copy mode reads the scrollback, whatever the program asked for.
+            g.vt.scroll_viewport(if up { -(n as isize) } else { n as isize });
+        } else if g.vt.mouse_tracking() {
             let ((x, y), size) = mouse_at(&g, ev.position);
             let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, x, y, size);
             self.send_pointer_input(&g, &out, true);
@@ -1858,6 +1932,13 @@ fn mouse_mods(m: Modifiers) -> GhosttyMods {
         mods |= GHOSTTY_MODS_CTRL as GhosttyMods;
     }
     mods
+}
+
+/// To the clipboard (and the primary selection on Linux).
+fn write_clipboard(text: String, cx: &mut App) {
+    #[cfg(target_os = "linux")]
+    cx.write_to_primary(ClipboardItem::new_string(text.clone()));
+    cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
 fn link_mods(m: &Modifiers) -> bool {
@@ -2945,6 +3026,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     g.images.retain(|k, _| keep.contains(k));
     let link_spans = g.link_spans.clone();
     let marked = g.marked.clone();
+    let copy = g.copy_view.take();
     drop(g);
 
     window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
@@ -3034,22 +3116,30 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         if settings.terminal_rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
     };
     let visual_column = |x: u16, y: u16| visual_row(y as usize).and_then(|visual| visual.map.iter().position(|&l| l == x as usize)).unwrap_or(x as usize);
+    // Cells `start..=end` of row `y`: a match of the find bar's or copy mode's search.
+    let paint_match = |y: usize, start: u16, end: u16, selected: bool, window: &mut Window| {
+        let Some(row) = frame.rows.get(y) else { return };
+        let start = start as usize;
+        let end = (end as usize + 1).min(row.len());
+        if start >= end {
+            return;
+        }
+        let opacity = if selected { 0.55 } else { 0.28 };
+        let highlight = crate::settings::color("accent").opacity(opacity);
+        let runs = visual_row(y).map(|visual| bidi_visual_runs(&visual.map, start, end - 1));
+        for &(from, to) in runs.as_deref().unwrap_or(&[(start, end - 1)]) {
+            let b = Bounds::new(at(from, y), size(cell.width * (to + 1 - from) as f32, cell.height));
+            window.paint_quad(fill(snap_box(b), highlight));
+        }
+    };
     for selected in [false, true] {
         for span in frame.search_spans.iter().filter(|span| span.selected == selected) {
-            let y = span.row as usize;
-            let Some(row) = frame.rows.get(y) else { continue };
-            let start = span.start as usize;
-            let end = (span.end as usize + 1).min(row.len());
-            if start >= end {
-                continue;
-            }
-            let opacity = if selected { 0.55 } else { 0.28 };
-            let highlight = crate::settings::color("accent").opacity(opacity);
-            let runs = visual_row(y).map(|visual| bidi_visual_runs(&visual.map, start, end - 1));
-            for &(from, to) in runs.as_deref().unwrap_or(&[(start, end - 1)]) {
-                let b = Bounds::new(at(from, y), size(cell.width * (to + 1 - from) as f32, cell.height));
-                window.paint_quad(fill(snap_box(b), highlight));
-            }
+            paint_match(span.row as usize, span.start, span.end, selected, window);
+        }
+    }
+    if let Some(copy) = &copy {
+        for m in &copy.matches {
+            paint_match(m.0 as usize, m.1, m.2, copy.current == Some(*m), window);
         }
     }
     for (y, row) in painted.iter().enumerate() {
@@ -3133,8 +3223,13 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
 
     paint_images(ImageLayer::AboveText, window);
 
-    if let Some(cur) = frame.cursor {
-        let (x, y) = (cur.x as usize, cur.y as usize);
+    // In copy mode its cursor is the one shown, in the theme's cursor color.
+    let shown_cursor = match &copy {
+        Some(copy) => copy.cursor.map(|(x, y)| (x, y, CursorShape::Block, crate::settings::color("cursor"), true)),
+        None => frame.cursor.as_ref().map(|c| (c.x, c.y, c.shape, hsla(c.color), focused)),
+    };
+    if let Some((x, y, shape, color, focused)) = shown_cursor {
+        let (x, y) = (x as usize, y as usize);
         // The cursor stays on its logical cell, wherever that shows.
         let shown = visual_row(y);
         let (x, row) = match &shown {
@@ -3143,9 +3238,8 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         };
         let wide = row.and_then(|r| r.get(x)).is_some_and(|c| c.wide);
         let w = cell.width * if wide { 2.0 } else { 1.0 };
-        let color = hsla(cur.color);
         let p = at(x, y);
-        match (focused, cur.shape) {
+        match (focused, shape) {
             (true, CursorShape::Block) => {
                 window.paint_quad(fill(snap_box(Bounds::new(p, size(w, cell.height))), color));
                 if let Some(c) = row.and_then(|r| r.get(x)).filter(|c| !c.text.is_empty()) {
@@ -3246,9 +3340,16 @@ impl EntityInputHandler for TerminalView {
         self.grid.borrow_mut().marked = None;
         // While the find field holds the keys, the input-method path must not
         // be a way around that (see `key_down`); with the terminal focused,
-        // input methods type into the program as usual.
+        // input methods type into the program as usual, or into copy mode's
+        // search while that is on.
         if !self.find_field_focused(window, cx) {
-            self.send(text.as_bytes());
+            let mut g = self.grid.borrow_mut();
+            if let Some(c) = g.copy.as_mut() {
+                c.type_text(text);
+            } else {
+                drop(g);
+                self.send(text.as_bytes());
+            }
         }
         cx.notify();
     }
@@ -3310,6 +3411,17 @@ impl Render for TerminalView {
         }
         let show_fit = self.grid.borrow().show_fit();
         let cell = cell_size(window);
+        // Copy mode ends when the text its cursor was on is gone (a reset).
+        let lost = {
+            let g = &mut *self.grid.borrow_mut();
+            g.copy_view = g.copy.as_mut().map(|c| c.view(&mut g.vt));
+            g.copy.as_ref().is_some_and(|c| c.cursor(&g.vt).is_none())
+        };
+        if lost {
+            self.leave_copy_mode(false, cx);
+            self.grid.borrow_mut().copy_view = None;
+        }
+        let copy_status = self.grid.borrow().copy_view.as_ref().map(|v| v.status.clone());
         let hover = self.grid.borrow().hover;
         let found = match hover.filter(|_| link_mods(&window.modifiers())) {
             Some(pos) => self.link_at(pos, cx),
@@ -3342,7 +3454,8 @@ impl Render for TerminalView {
         div()
             .id(SharedString::from(format!("term-{}", self.address)))
             .track_focus(&self.focus)
-            .key_context("Terminal")
+            // keys.json's `copy_mode` section, not `terminal`: copy mode has the keys.
+            .key_context(if copy_status.is_some() { "CopyMode" } else { "Terminal" })
             .size_full()
             .relative()
             // Below 1, the layout's background shows through (cells a program colors stay solid).
@@ -3405,6 +3518,19 @@ impl Render for TerminalView {
                     return;
                 }
                 drop(g);
+                if this.in_copy_mode() {
+                    // A click puts copy mode's cursor there.
+                    {
+                        let g = &mut *this.grid.borrow_mut();
+                        let (x, y) = local(g, ev.position);
+                        let col = (x / f32::from(g.cell.width)) as u16;
+                        let row = ((y / f32::from(g.cell.height)) as u16).min(g.vt.rows.saturating_sub(1));
+                        let c = g.copy.as_mut().expect("copy mode is on");
+                        c.click(&mut g.vt, col, row);
+                    }
+                    this.copy_mode_moved(cx);
+                    return;
+                }
                 if this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
                     // The program took the click: Herdr's old selection ends, so a copy can't repeat it.
                     this.clear_selection(cx);
@@ -3689,6 +3815,21 @@ impl Render for TerminalView {
                                 .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx)))
                                 .child("×"),
                         ),
+                )
+            })
+            .when_some(copy_status, |d, status| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_2()
+                        .right_3()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(crate::settings::color("accent"))
+                        .text_color(crate::settings::color("accent_foreground"))
+                        .text_xs()
+                        .child(status),
                 )
             })
             .when_some(ended, |d, why| {

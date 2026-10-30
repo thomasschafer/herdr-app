@@ -3,7 +3,8 @@
 //! ```json
 //! {
 //!   "global":   { "ctrl-shift-t": "tab.new", "ctrl-1": "tab.select:1" },
-//!   "terminal": { "ctrl-left": "send:\u001bb", "ctrl-shift-t": "terminal" },
+//!   "terminal": { "ctrl-left": "send:\u001bb", "ctrl-shift-t": "terminal", "ctrl-b": "terminal.copy_mode" },
+//!   "copy_mode": { "cmd-c": "terminal.copy" },
 //!   "layout:terminals": { "ctrl-]": "space.next" },
 //!   "mod:editor": { "ctrl-s": "editor.save" }
 //! }
@@ -166,11 +167,13 @@ fn tab(section: &str) -> Result<KeyBindingContextPredicate, String> {
     match section {
         "global" => Ok(Identifier("Herdr".into())),
         "terminal" => Ok(Identifier("Terminal".into())),
+        // While a terminal is in copy mode: its keys instead of `terminal`'s.
+        "copy_mode" => Ok(Identifier("CopyMode".into())),
         s => match (s.strip_prefix("mod:"), s.strip_prefix("layout:")) {
             (Some(p), _) if !p.is_empty() => Ok(Equal("mod".into(), p.to_owned().into())),
             // While layouts/<name>.json is shown (the window's tab says which).
             (_, Some(l)) if !l.is_empty() => Ok(Equal("layout".into(), l.to_owned().into())),
-            _ => Err(format!("unknown section {s:?}: use \"global\", \"terminal\", \"layout:<name>\" or \"mod:<name>\"")),
+            _ => Err(format!("unknown section {s:?}: use \"global\", \"terminal\", \"copy_mode\", \"layout:<name>\" or \"mod:<name>\"")),
         },
     }
 }
@@ -454,6 +457,14 @@ mod tests {
             let bad = super::CommandBinding { value: json!({"command":name,"args":{"typo":true}}).as_object().unwrap().clone() };
             assert!(bad.command().is_err());
         }
+    }
+
+    #[gpui::test]
+    fn copy_mode_has_a_section_of_its_own(cx: &mut gpui::TestAppContext) {
+        let keys = cx.read(|cx| super::parse(r#"{ "terminal": { "ctrl-b": "terminal.copy_mode" }, "copy_mode": { "cmd-c": "terminal.copy", "x": "terminal" } }"#, cx)).unwrap();
+        let context = |k: &gpui::KeyBinding| k.predicate().map(|p| p.to_string());
+        assert_eq!(keys.iter().map(context).collect::<Vec<_>>(), [Some("CopyMode".into()), Some("CopyMode".into()), Some("Terminal".into())]);
+        assert!(cx.read(|cx| super::parse(r#"{ "copy-mode": {} }"#, cx)).err().unwrap().contains("\"copy_mode\""));
     }
 
     #[gpui::test]

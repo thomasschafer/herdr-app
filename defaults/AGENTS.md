@@ -723,8 +723,10 @@ shortcuts must then be added by hand.
 ```
 
 - Sections: `global`, `layout:<name>` (while `layouts/<name>.json` shows),
-  `terminal` (a terminal has focus), `mod:<name>`. The more specific section
-  wins: `layout:terminals` over `global`, `terminal` over both.
+  `terminal` (a terminal has focus), `copy_mode` (a focused terminal is in copy
+  mode: `terminal`'s keys are off, the rest go to copy mode), `mod:<name>`. The
+  more specific section wins: `layout:terminals` over `global`, `terminal` and
+  `copy_mode` over both.
 - An action is a command (`name`, or `name:value`: the value fills the
   command's first argument), `send:<text>` (types into the terminal),
   `<mod>.<command>` (delivered to that mod's `nextCommand()`), or `terminal`
@@ -839,7 +841,15 @@ The main ones:
   `terminal.show {terminal?, pane?}`, `terminal.search` (screen and scrollback;
   find bar state stays with that terminal), `terminal.select_all {terminal?}` (selects the whole
   screen and scrollback for copying; only the alternate screen in vim and similar apps;
-  Cmd+A on macOS, no default on Linux/Windows), `terminal.copy`, `terminal.paste` (copied
+  Cmd+A on macOS, no default on Linux/Windows), `terminal.copy`,
+  `terminal.copy_mode` (Herdr's vim copy mode in the focused terminal: h j k l and
+  arrows, w b e W B E, 0 ^ _ $ Home End, g G, H M L, { }, ctrl+u/d/b/f and
+  PageUp/PageDown move over its text and scrollback; v or Space, V select
+  (characters, lines); / and ? search (a capital letter: exact case), n and N
+  repeat; y or Enter copy the selection, else the match at the cursor, and leave;
+  Escape clears the selection and search, then leaves; q leaves. A click moves the
+  cursor, input for the program (a paste) leaves it, and so does the find bar),
+  `terminal.paste` (copied
   files, such as Finder's or a clipboard manager's image, as if dropped; an image
   alone as `terminal.paste_image` pastes it), `terminal.paste_image` (Ctrl+V: an
   image, into a terminal on another machine: copied there, its path pasted; on
@@ -864,7 +874,7 @@ The main ones:
   `terminal.adjust_selection {terminal?, direction}` (left, right, up, down, page_up, page_down,
   home, end, line_start, line_end; moves the selection's end and follows it in the view;
   fails with no selection), `terminal.clear_selection {terminal?}`.
-  These default to the focused terminal, like scroll, and add no default keys or copy mode.
+  These default to the focused terminal, like scroll, and add no default keys.
   `terminal.copy` copies the focused terminal's selection. `terminals()` and `focused()` expose
   `selection: {start: {row, col}, end: {row, col}} | null` when the selection changes.
   Start at the cursor with `terminal.select`; use `selection.end` as a copy-mode cursor.

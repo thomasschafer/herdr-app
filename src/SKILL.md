@@ -116,7 +116,7 @@ and soft-wrapped rows. Without `to`, word and line act like double and triple cl
 the inclusive moving end and follows it in the view: left, right, up, down, page_up,
 page_down, home, end, line_start, line_end. It fails without a selection.
 `terminal.clear_selection {terminal?}` clears it; `terminal.copy` copies the focused terminal's selection.
-These add no default keys or built-in copy mode. Mods read the inclusive selection
+These add no default keys (`terminal.copy_mode` is the keyboard's own way to select). Mods read the inclusive selection
 endpoints from `focused().selection` or `terminals()`; null means none (or no
 attached view). Use `selection.end` as a copy-mode cursor. Selection facts update
 when the selection changes, without refreshing readers on ordinary terminal output.

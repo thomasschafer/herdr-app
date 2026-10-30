@@ -83,7 +83,8 @@ export function playSound(sound: string): null;
  *     With to, the view follows the exact moving end. Line mode with to covers whole screen rows,
  *     including blank and soft-wrapped rows. Without to, word and line act like double and triple click.
  *   terminal.adjust_selection {terminal?, direction: "left" | "right" | "up" | "down" | "page_up" | "page_down" | "home" | "end" | "line_start" | "line_end"} (moves the inclusive moving end; view follows; fails without selection).
- *   terminal.clear_selection {terminal?}. No default keys or built-in copy mode.
+ *   terminal.clear_selection {terminal?}. No default keys.
+ *   terminal.copy_mode (vim keys over the text and scrollback, v/V select, / ? search, y copies).
  *   terminal.select_all {terminal?} (whole screen and scrollback, or only the alternate screen; Cmd+A on macOS).
  *   terminal.right_click {to: "program" | "menu", terminal?} (right-clicks to a program that takes the mouse; Shift: the menu).
  *   terminal.scroll {lines | pages | to: "top" | "bottom", terminal?} (Herdr's view of the history: negative goes up; pages may be fractional).
