@@ -2253,6 +2253,15 @@ fn map_key(key: &str) -> Option<(GhosttyKey, bool, Option<char>)> {
     Some((code, shifted, Some(base)))
 }
 
+/// Ghostty's `font-thicken`: CoreText's font smoothing at full strength,
+/// whatever the text's color. macOS only, as in Ghostty.
+const FONT_THICKEN: bool = true;
+
+/// Paints with Ghostty's `font-thicken` where it applies.
+fn with_thicken<R>(window: &mut Window, f: impl FnOnce(&mut Window) -> R) -> R {
+    if cfg!(target_os = "macos") && FONT_THICKEN { window.with_glyph_dilation(4, f) } else { f(window) }
+}
+
 fn ligature_features(enabled: bool) -> FontFeatures {
     static FEATURES: std::sync::LazyLock<[FontFeatures; 2]> = std::sync::LazyLock::new(|| {
         [0, 1].map(|value| FontFeatures(Arc::new(vec![("calt".into(), value), ("liga".into(), value), ("dlig".into(), 0)])))
@@ -3598,7 +3607,7 @@ impl Render for TerminalView {
                     move |bounds, (frame, content, foreign), window, cx| {
                         crate::background::with_opacity(window, 1.0, |window| {
                             window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
-                                paint_grid(content, &grid_paint, focused, frame, window, cx);
+                                with_thicken(window, |window| paint_grid(content, &grid_paint, focused, frame, window, cx));
                             });
                             if foreign {
                                 paint_size_hatch(bounds, content, window);
