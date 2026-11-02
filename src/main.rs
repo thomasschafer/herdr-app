@@ -4,6 +4,7 @@
 mod alert;
 mod badge;
 mod bench;
+mod background;
 mod commands;
 mod control;
 mod copy_mode;

@@ -33,6 +33,33 @@ const WIN_STRIP: f32 = 32.0;
 #[cfg(windows)]
 const WIN_BUTTON: f32 = 46.0;
 
+/// How opaque the window's backgrounds are painted now: a fullscreen window has
+/// no desktop behind it to show.
+pub(super) fn background_opacity(window: &Window) -> f32 {
+    if window.is_fullscreen() { 1.0 } else { settings::get().background_opacity }
+}
+
+/// What `apply_blur` last asked of the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Backdrop {
+    window_blur: bool,
+    opacity: f32,
+    blur: u32,
+}
+
+impl Default for Backdrop {
+    fn default() -> Self {
+        Self { window_blur: false, opacity: 1.0, blur: 0 }
+    }
+}
+
+impl Backdrop {
+    /// Whether settings.json asks for transparency or blur.
+    fn is_set(&self) -> bool {
+        self.opacity != 1.0 || self.blur != 0
+    }
+}
+
 impl AppWindow {
     pub(super) fn titlebar(&self) -> Titlebar {
         self.chrome.titlebar.unwrap_or_default()
@@ -62,14 +89,27 @@ impl AppWindow {
         });
     }
 
-    /// The root's `window_blur`: frosted glass behind the window, else opaque.
+    /// What shows behind the window: settings.json's background opacity and blur
+    /// when set, else the root's `window_blur` (frosted glass), else nothing.
     pub(super) fn apply_blur(&mut self, window: &mut Window) {
-        let want = self.chrome.window_blur;
+        let look = settings::get();
+        let want = Backdrop {
+            window_blur: self.chrome.window_blur,
+            opacity: background_opacity(window),
+            blur: look.background_blur,
+        };
         if self.blur_applied == want {
             return;
         }
-        self.blur_applied = want;
-        window.set_background_appearance(if want { gpui::WindowBackgroundAppearance::Blurred } else { gpui::WindowBackgroundAppearance::Opaque });
+        let before = std::mem::replace(&mut self.blur_applied, want);
+        if (want.is_set() || before.is_set())
+            && let Err(error) = crate::background::apply(window, look.background_opacity, look.background_blur, window.is_fullscreen())
+        {
+            self.report("settings", &format!("background: {error:#}"));
+        }
+        if want.opacity == 1.0 {
+            window.set_background_appearance(if want.window_blur { gpui::WindowBackgroundAppearance::Blurred } else { gpui::WindowBackgroundAppearance::Opaque });
+        }
     }
 
     /// What mods know about the window: `window()`.

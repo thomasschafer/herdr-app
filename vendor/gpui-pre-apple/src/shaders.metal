@@ -61,6 +61,9 @@ struct QuadFragmentInput {
   float4 position [[position]];
   float4 border_color [[flat]];
   PreparedBackground background;
+#ifdef HERDR_MACOS
+  float background_opacity [[flat]];
+#endif
 };
 
 constant float4 CULLED_POSITION = float4(0., 0., 0., 1.);
@@ -71,6 +74,11 @@ float quad_depth(uint quad_id, float depth_scale) {
 
 // Opaque rectangles are drawn by the opaque pass instead of the quad pass.
 bool is_opaque_rectangle(Quad quad) {
+#ifdef HERDR_MACOS
+  if (quad.background_opacity < 1.0) {
+    return false;
+  }
+#endif
   return quad.background.tag == 0u && quad.background.solid.a >= 1.0 &&
          !has_rounded_corners(quad.corner_radii) &&
          !has_border(quad.border_widths);
@@ -103,12 +111,15 @@ vertex QuadFragmentInput quad_vertex(
       quad_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u),
       device_position,
       border_color,
-      background};
+      background,
+#ifdef HERDR_MACOS
+      quad.background_opacity,
+#endif
+  };
 }
 
-fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
-                              constant Quad *quads
-                              [[buffer(QuadInputIndex_Quads)]]) {
+// The quad's own color at this fragment, its alpha covering edges and corners.
+float4 quad_color(QuadFragmentInput input, constant Quad *quads) {
   if ((input.quad_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
     return input.background.color0;
   }
@@ -392,6 +403,31 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
 
   return color * float4(1.0, 1.0, 1.0, saturate(antialias_threshold - outer_sdf));
 }
+
+#ifdef HERDR_MACOS
+struct QuadFragmentOutput {
+  float4 color [[color(0), index(0)]];
+  float4 coverage [[color(0), index(1)]];
+};
+
+fragment QuadFragmentOutput quad_fragment(QuadFragmentInput input [[stage_in]],
+                                          constant Quad *quads
+                                          [[buffer(QuadInputIndex_Quads)]]) {
+  float4 color = quad_color(input, quads);
+  float alpha = color.a * input.background_opacity;
+  // Backgrounds replace covered paint while retaining their requested opacity,
+  // so overlapping window, layout and pane fills do not become opaque.
+  return QuadFragmentOutput{
+      float4(color.rgb * alpha, alpha),
+      float4(0.0, 0.0, 0.0, color.a)};
+}
+#else
+fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
+                              constant Quad *quads
+                              [[buffer(QuadInputIndex_Quads)]]) {
+  return quad_color(input, quads);
+}
+#endif
 
 // Returns the dash velocity of a corner given the dash velocity of the two
 // sides, by returning the slower velocity (larger dashes).

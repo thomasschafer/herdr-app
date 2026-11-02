@@ -302,7 +302,7 @@ impl MetalRenderer {
             "quad_vertex",
             "quad_fragment",
             MTLPixelFormat::BGRA8Unorm,
-            true,
+            if cfg!(target_os = "macos") { BlendMode::Background } else { BlendMode::Standard },
         )?;
         let opaque_quads_pipeline_state = build_pipeline_state(
             &device,
@@ -1353,6 +1353,21 @@ fn read_texture_to_image(texture: &ProtocolObject<dyn MTLTexture>) -> Result<Rgb
     RgbaImage::from_raw(width, height, pixels).context("creating RGBA image from pixel data")
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum BlendMode {
+    /// What is drawn replaces what is beneath it.
+    Off,
+    Standard,
+    /// The shader's second output says how much of what is beneath stays, apart from its own alpha.
+    Background,
+}
+
+impl From<bool> for BlendMode {
+    fn from(blending: bool) -> Self {
+        if blending { Self::Standard } else { Self::Off }
+    }
+}
+
 fn build_pipeline_state(
     device: &ProtocolObject<dyn MTLDevice>,
     library: &ProtocolObject<dyn MTLLibrary>,
@@ -1360,7 +1375,7 @@ fn build_pipeline_state(
     vertex_fn_name: &str,
     fragment_fn_name: &str,
     pixel_format: MTLPixelFormat,
-    blending: bool,
+    blending: impl Into<BlendMode>,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
     let vertex_fn = library
         .newFunctionWithName(&NSString::from_str(vertex_fn_name))
@@ -1369,6 +1384,7 @@ fn build_pipeline_state(
         .newFunctionWithName(&NSString::from_str(fragment_fn_name))
         .with_context(|| format!("locating fragment function {fragment_fn_name}"))?;
 
+    let blending = blending.into();
     let descriptor = MTLRenderPipelineDescriptor::new();
     descriptor.setLabel(Some(&NSString::from_str(label)));
     descriptor.setVertexFunction(Some(vertex_fn.as_ref()));
@@ -1376,13 +1392,18 @@ fn build_pipeline_state(
     // SAFETY: Index zero is within the pipeline's color attachment array.
     let color_attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
     color_attachment.setPixelFormat(pixel_format);
-    color_attachment.setBlendingEnabled(blending);
+    color_attachment.setBlendingEnabled(blending != BlendMode::Off);
     color_attachment.setRgbBlendOperation(MTLBlendOperation::Add);
     color_attachment.setAlphaBlendOperation(MTLBlendOperation::Add);
-    color_attachment.setSourceRGBBlendFactor(MTLBlendFactor::SourceAlpha);
+    let (source_rgb, destination) = if blending == BlendMode::Background {
+        (MTLBlendFactor::One, MTLBlendFactor::OneMinusSource1Alpha)
+    } else {
+        (MTLBlendFactor::SourceAlpha, MTLBlendFactor::OneMinusSourceAlpha)
+    };
+    color_attachment.setSourceRGBBlendFactor(source_rgb);
     color_attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
-    color_attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-    color_attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+    color_attachment.setDestinationRGBBlendFactor(destination);
+    color_attachment.setDestinationAlphaBlendFactor(destination);
     descriptor.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
 
     device

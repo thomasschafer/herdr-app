@@ -604,7 +604,7 @@ pub struct AppWindow {
     /// Where a press on a `window_drag` node started, until it moves the window.
     drag_from: Option<Point<Pixels>>,
     titlebar_applied: Option<(crate::layout::Titlebar, Option<[f32; 2]>)>,
-    blur_applied: bool,
+    blur_applied: titlebar::Backdrop,
     focused_pane: Option<String>,
     /// The mod block holding the keyboard for directional navigation.
     focused_block: Option<String>,
@@ -732,7 +732,7 @@ impl AppWindow {
             drag_from: None,
             titlebar_applied: None,
             // Windows open opaque: leave the platform alone until a layout asks for blur.
-            blur_applied: false,
+            blur_applied: titlebar::Backdrop::default(),
             focused_pane: None,
             focused_block: None,
             synced_model_pane: None,
@@ -6530,7 +6530,8 @@ impl Render for AppWindow {
         let focused = self.focused_path(window, cx);
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
-        let scope = corners::Scope::root(self.chrome.window_blur, background);
+        let opacity = titlebar::background_opacity(window);
+        let scope = corners::Scope::root(self.chrome.window_blur || opacity < 1.0, background);
         let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
@@ -6546,7 +6547,6 @@ impl Render for AppWindow {
             .key_context(key_context("Herdr", "layout", &self.layout_name))
             .size_full()
             .relative()
-            .bg(background)
             .text_color(c("foreground"))
             .font_family(settings::get().ui_font_family.clone())
             .on_action(cx.listener(|this, a: &ShellAction, w, cx| {
@@ -6615,7 +6615,10 @@ impl Render for AppWindow {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| {
                 this.finish_divider_drag(window, cx);
             }))
-            .child(tree)
+            .child(crate::background::wrap(
+                div().size_full().relative().bg(background).child(tree),
+                opacity,
+            ))
             .children(overlays)
             .children(tracker)
             .children(win_tracker)

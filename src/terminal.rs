@@ -3029,7 +3029,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     let copy = g.copy_view.clone();
     drop(g);
 
-    window.paint_quad(fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)));
+    crate::background::paint(window, fill(bounds, hsla(frame.bg).opacity(crate::settings::get().terminal_opacity)), false);
     let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
     // Edges round to device pixels, so cells side by side meet without seams.
     let snap_box = |b: Bounds<Pixels>| {
@@ -3072,7 +3072,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
             };
             if a.x < b.x && a.y < b.y {
                 let b = snap_box(Bounds::from_corners(a, b)).intersect(&pane);
-                window.paint_quad(fill(b, color));
+                crate::background::paint(window, fill(b, color), true);
             }
         });
     }
@@ -3100,7 +3100,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
                 if *selected {
                     selection.push(quad);
                 } else {
-                    window.paint_quad(quad);
+                    crate::background::paint(window, quad, true);
                 }
             }
         }
@@ -3596,12 +3596,14 @@ impl Render for TerminalView {
                         (grid.frame_for_padding(), content, foreign)
                     },
                     move |bounds, (frame, content, foreign), window, cx| {
-                        window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
-                            paint_grid(content, &grid_paint, focused, frame, window, cx);
+                        crate::background::with_opacity(window, 1.0, |window| {
+                            window.with_content_mask(Some(ContentMask { bounds: content }), |window| {
+                                paint_grid(content, &grid_paint, focused, frame, window, cx);
+                            });
+                            if foreign {
+                                paint_size_hatch(bounds, content, window);
+                            }
                         });
-                        if foreign {
-                            paint_size_hatch(bounds, content, window);
-                        }
                         let view = selection_view.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
@@ -5560,6 +5562,23 @@ mod tests {
         fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
             gpui::div()
         }
+    }
+
+    #[gpui::test]
+    fn selected_backgrounds_stay_separate_from_matching_program_colors(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_window(|_, _| Empty);
+        window.update(cx, |_, window, _| {
+            let color = crate::vt::Rgb(100, 120, 140);
+            let row = [false, false, true, true, false].map(|selected| crate::vt::Cell {
+                bg: Some(color), selection_bg: selected.then_some(color), ..Default::default()
+            });
+            let ops = super::row_ops(&row, gpui::size(gpui::px(8.0), gpui::px(16.0)), None, window);
+            let runs: Vec<_> = ops.iter().map(|op| match op {
+                super::RowOp::Bg { from, to, selected, .. } => (*from, *to, *selected),
+                _ => panic!("blank cells should only paint backgrounds"),
+            }).collect();
+            assert_eq!(runs, [(0, 2, false), (2, 4, true), (4, 5, false)]);
+        }).unwrap();
     }
 
     #[gpui::test]

@@ -523,6 +523,8 @@ layout's look and a block can differ:
   terminal columns do not change. Hidden in alternate-screen programs.
 - `terminal_opacity` (0..1): below 1, the background behind a terminal
   (a pane frame's, the layout's gradient) shows through its text.
+  This controls the terminal's paint over the layout; desktop transparency
+  uses settings.json's `background_opacity` instead.
 - Switching layouts switches the look. The theme menu changes the shown
   layout's root `theme`.
 - Today only the root's look applies; a block's own look is coming.
@@ -1013,6 +1015,16 @@ What's about the user, never a look:
   precedence as fonts.
 - `appearance`: `"light"` or `"dark"` always; absent, the system's. A layout
   with a light and a dark theme shows the matching one.
+- `background_opacity` (macOS; 0..1, default 1): opacity of the window's backgrounds,
+  with text and icons kept opaque. This preference applies across layouts, and below
+  1 it replaces a layout's `window_blur`.
+- `background_opacity_cells` (macOS; default false): also apply background opacity to
+  explicit terminal cell backgrounds, including those painted by terminal apps.
+- `background_blur` (nonnegative integer, default 0): background blur intensity
+  on macOS when `background_opacity` is below 1; zero disables blur. For a
+  Ghostty-style translucent background, set `"background_opacity": 0.8`,
+  `"background_opacity_cells": true`, and `"background_blur": 80`.
+  Background transparency and blur are currently supported only on macOS.
 - `updates`: `"auto"` (default) checks hourly, downloads and stages app updates,
   and installs them on quit, on Restart to update, or on the next launch after
   a crash. The first launch after the swap updates herdr-core within the same
