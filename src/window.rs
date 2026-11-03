@@ -3106,12 +3106,25 @@ impl AppWindow {
         vec!["powershell.exe".into(), "-NoLogo".into(), "-NoExit".into(), "-Command".into(), crate::programs::powershell_line(cmd)]
     }
 
-    /// An agent with its first message, in a shell that stays when the agent exits
-    /// (on another machine: that machine's shell).
-    fn agent_argv(argv: Option<Vec<String>>, task: Option<&str>, on: Option<&str>) -> Option<Vec<String>> {
+    /// A program and its first message (task) as its last argument; none without a program.
+    fn with_task(argv: Option<Vec<String>>, task: Option<&str>) -> Option<Vec<String>> {
         let task = task.map(str::trim).filter(|t| !t.is_empty());
         argv.filter(|a| !a.is_empty()).map(|mut cmd| {
             cmd.extend(task.map(str::to_owned));
+            cmd
+        })
+    }
+
+    /// What a new tab's terminal runs with `stay: false`: the program as given,
+    /// not in a shell that stays (`agent_argv`), so its terminal and pane end with it.
+    fn bare_argv(argv: Option<Vec<String>>, task: Option<&str>) -> Result<Vec<String>, String> {
+        Self::with_task(argv, task).ok_or_else(|| "stay: false needs argv, the program to run".to_owned())
+    }
+
+    /// An agent with its first message, in a shell that stays when the agent exits
+    /// (on another machine: that machine's shell).
+    fn agent_argv(argv: Option<Vec<String>>, task: Option<&str>, on: Option<&str>) -> Option<Vec<String>> {
+        Self::with_task(argv, task).map(|cmd| {
             if on.is_some() {
                 return crate::remote_shell::launch(cmd);
             }
@@ -3463,6 +3476,29 @@ impl AppWindow {
         }
     }
 
+    /// `line` for terminal.type: plain text, so it can't press keys of its own.
+    fn typed_line(args: &Value) -> Result<&str, String> {
+        match args.get("line") {
+            None | Some(Value::Null) => Err("terminal.type needs line, the text to type".into()),
+            Some(Value::String(line)) if line.is_empty() => Err("terminal.type: line is empty".into()),
+            Some(Value::String(line)) if line.chars().any(char::is_control) => {
+                Err(format!("terminal.type: line {line:?} has a control character: only plain text can be typed"))
+            }
+            Some(Value::String(line)) => Ok(line),
+            Some(other) => Err(format!("line is a line of text to type, not {other}")),
+        }
+    }
+
+    /// `stay`, whether a new tab's program runs in a shell that stays when it
+    /// ends: true unless false.
+    fn stay(args: &Value) -> Result<bool, String> {
+        match args.get("stay") {
+            None | Some(Value::Null) => Ok(true),
+            Some(Value::Bool(stay)) => Ok(*stay),
+            Some(other) => Err(format!("stay is true or false, not {other}")),
+        }
+    }
+
     fn arg<'a>(args: &'a Value, k: &str) -> Option<&'a str> {
         args.get(k).and_then(Value::as_str)
     }
@@ -3614,6 +3650,10 @@ impl AppWindow {
         if with_mod && Self::typed(args)?.is_some() {
             return Err(format!("{name}: a mod has no terminal to type into: give mod or type, not both"));
         }
+        let stay = name != "tab.new" || Self::stay(args)?;
+        if with_mod && !stay {
+            return Err("tab.new: a mod has no program to end with: give mod or stay, not both".into());
+        }
         let mut launch = match name {
             "space.new" => {
                 let (title, folder, argv, task) = tab_args();
@@ -3651,6 +3691,9 @@ impl AppWindow {
             _ => return Ok(None),
         };
         launch.typed = Self::typed(args)?.map(str::to_owned);
+        if !stay {
+            launch.argv = Some(Self::bare_argv(Self::argv(args), Self::arg(args, "task"))?);
+        }
         Ok(Some(launch))
     }
 
@@ -3958,6 +4001,21 @@ impl AppWindow {
                     return self.fail(format!("no running terminal {t:?}"));
                 }
                 self.kill_tree(t, cx);
+            }
+            "terminal.type" => {
+                let t = Self::arg(a, "terminal").unwrap_or_default();
+                let line = match Self::typed_line(a) {
+                    Ok(line) => line,
+                    Err(e) => return self.fail(e),
+                };
+                // Every tab's terminals stay attached (see sync), so any terminal
+                // the window shows can be typed into.
+                let Some(term) = self.terms.values().find(|term| term.address == t) else {
+                    return self.fail(format!("no terminal {t:?} in the window"));
+                };
+                if let Err(e) = term.view.read(cx).type_line(line) {
+                    return self.fail(e);
+                }
             }
             "terminal.peek" => {
                 let t = Self::arg(a, "terminal").unwrap_or_default();
@@ -7181,6 +7239,49 @@ mod tests {
             assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("[{task}]\n[]\nshell:-i\n"));
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tabs_that_do_not_stay_run_argv_as_given() {
+        let argv = || Some(vec!["lazygit".to_owned(), "--path".to_owned(), "a b".to_owned()]);
+        assert_eq!(super::AppWindow::bare_argv(argv(), None), Ok(argv().unwrap()));
+        assert_eq!(super::AppWindow::bare_argv(argv(), Some("  ")), Ok(argv().unwrap()));
+        assert_eq!(
+            super::AppWindow::bare_argv(argv(), Some(" first message ")),
+            Ok(vec!["lazygit".to_owned(), "--path".to_owned(), "a b".to_owned(), "first message".to_owned()]),
+        );
+        for missing in [None, Some(vec![])] {
+            assert_eq!(super::AppWindow::bare_argv(missing, None), Err("stay: false needs argv, the program to run".to_owned()));
+        }
+    }
+
+    #[test]
+    fn stay_defaults_to_true_and_rejects_non_booleans() {
+        use serde_json::json;
+        assert_eq!(super::AppWindow::stay(&json!({})), Ok(true));
+        assert_eq!(super::AppWindow::stay(&json!({"stay": null})), Ok(true));
+        assert_eq!(super::AppWindow::stay(&json!({"stay": true})), Ok(true));
+        assert_eq!(super::AppWindow::stay(&json!({"stay": false})), Ok(false));
+        assert_eq!(super::AppWindow::stay(&json!({"stay": "false"})), Err("stay is true or false, not \"false\"".to_owned()));
+        assert_eq!(super::AppWindow::stay(&json!({"stay": 0})), Err("stay is true or false, not 0".to_owned()));
+    }
+
+    #[test]
+    fn typed_lines_are_plain_text() {
+        use serde_json::json;
+        let typed = |args| super::AppWindow::typed_line(&args).map(str::to_owned);
+        assert_eq!(typed(json!({"line": ":onc \"src/a b.rs:12\""})), Ok(":onc \"src/a b.rs:12\"".to_owned()));
+        assert_eq!(typed(json!({"line": "ünïcode ✓"})), Ok("ünïcode ✓".to_owned()));
+        for (args, error) in [
+            (json!({}), "terminal.type needs line, the text to type".to_owned()),
+            (json!({"line": null}), "terminal.type needs line, the text to type".to_owned()),
+            (json!({"line": ""}), "terminal.type: line is empty".to_owned()),
+            (json!({"line": 1}), "line is a line of text to type, not 1".to_owned()),
+            (json!({"line": "a\rb"}), "terminal.type: line \"a\\rb\" has a control character: only plain text can be typed".to_owned()),
+            (json!({"line": "\u{1b}[201~"}), "terminal.type: line \"\\u{1b}[201~\" has a control character: only plain text can be typed".to_owned()),
+        ] {
+            assert_eq!(typed(args), Err(error));
+        }
     }
 
     #[test]
