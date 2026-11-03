@@ -106,7 +106,10 @@ for (const on of [undefined, null, "server"]) {
         on, text: "feature", repo: { name: "repo", main: "/repo", top: "/repo" }, list: [],
       });
       expect(await worktree.create()).toBe("");
-      expect(executions).toHaveLength(2);
+      // The branch lookup and the checkout, then a look for submodules to check out too.
+      expect(executions).toHaveLength(4);
+      expect(executions[2].args).toEqual(["rev-parse", "--absolute-git-dir"]);
+      expect(executions[3].args).toContain("/repo/.gitmodules");
       expect(executions.every(e => (e.on ?? null) === (on ?? null))).toBe(true);
       expect(executions[1].args).toEqual(["worktree", "add", "/home/user/.herdr/worktrees/repo/feature", "feature"]);
       worktree.open({ path: "/repo/existing" });
