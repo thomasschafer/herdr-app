@@ -24,9 +24,9 @@ export const alertsPage = {
         this.row(
           t,
           "Show notifications",
-          "Choose where Herdr shows app and agent alerts.",
+          "Choose where Herdr shows app and agent alerts. When away: in-app while Herdr is in front, system while it isn't.",
           this.segmented(t, "st-notifications", [
-            ["in_app", "In-app"], ["system", "System"],
+            ["in_app", "In-app"], ["background", "When away"], ["system", "System"],
           ], this.person.notifications ?? "in_app", (value, cx) => this.change((p) => {
             if (value === "in_app") delete p.notifications;
             else p.notifications = value;

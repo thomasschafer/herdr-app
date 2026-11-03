@@ -616,6 +616,10 @@ pub struct AppWindow {
     tab_shown: bool,
     pane_history: Vec<String>,
     window_active: bool,
+    /// System notifications on screen, by agent, and the alert each was posted for.
+    posted: HashMap<String, model::Alert>,
+    /// What the Dock badge shows now (None: not set since the start).
+    badge: Option<usize>,
     /// The system's appearance; a layout with a light and a dark theme follows it.
     system_dark: bool,
     /// The OS tells us when files change (`files.rs`); else the disk is polled.
@@ -740,6 +744,8 @@ impl AppWindow {
             tab_shown: true,
             pane_history: Vec::new(),
             window_active: true,
+            posted: HashMap::new(),
+            badge: None,
             system_dark: is_dark(window.appearance()),
             file_events,
             polls: 0,
@@ -2227,6 +2233,7 @@ impl AppWindow {
             self.track_launch_view();
         }
         self.sync_terminal_padding(cx);
+        self.tend_attention(cx);
         let m = &self.model;
         let home = home();
         let spaces: Vec<Value> = m
@@ -2707,11 +2714,53 @@ impl AppWindow {
             model::Alert::Blocked => (format!("{name} needs you"), "error"),
             model::Alert::Done => (format!("{name} finished"), "info"),
         };
+        if alert == model::Alert::Blocked && !self.window_active && self.person.notifications == settings::NotificationDelivery::Background {
+            window.request_attention();
+        }
+        let id = if self.notifies_system() {
+            self.posted.insert(addr.to_owned(), alert);
+            crate::attention::notification_id(addr)
+        } else {
+            mods::new_overlay_id()
+        };
         let notification = json!({
             "title": title, "body": place, "level": level,
             "action": { "name": "agent.focus", "args": { "terminal": addr } },
         });
-        self.open_overlay(mods::new_overlay_id(), json!({ "kind": "toast", "notification": notification }), window, cx);
+        self.open_overlay(id, json!({ "kind": "toast", "notification": notification }), window, cx);
+    }
+
+    /// Whether a notification posted now goes to the OS rather than a toast.
+    fn notifies_system(&self) -> bool {
+        match self.person.notifications {
+            settings::NotificationDelivery::InApp => false,
+            settings::NotificationDelivery::Background => !self.window_active,
+            settings::NotificationDelivery::System => true,
+        }
+    }
+
+    /// After a change: withdraws notifications that are old news and keeps the
+    /// app icon's badge to the agents that need the person or finished unseen.
+    fn tend_attention(&mut self, cx: &mut Context<Self>) {
+        let looking: HashSet<String> = if self.window_active { self.visible_addresses().into_iter().collect() } else { HashSet::new() };
+        let model = &self.model;
+        let live = &self.live;
+        let status = |addr: &str| live.contains_key(addr).then(|| model.status(addr)).flatten();
+        let stale: Vec<String> = self.posted.iter()
+            .filter(|(addr, alert)| crate::attention::stale(**alert, status(addr), looking.contains(*addr)))
+            .map(|(addr, _)| addr.clone())
+            .collect();
+        let wanting: HashSet<String> = model.tabs().flat_map(|c| model::addresses(&c.root))
+            .filter(|a| matches!(status(a), Some("blocked" | "done")))
+            .collect();
+        for addr in stale {
+            self.withdraw_notification(&crate::attention::notification_id(&addr), cx);
+            self.posted.remove(&addr);
+        }
+        if self.badge != Some(wanting.len()) {
+            self.badge = Some(wanting.len());
+            crate::badge::set(crate::attention::badge_label(wanting.len()).as_deref());
+        }
     }
 
     /// Keeps the model true to core, on every listing: drops panes whose terminal
@@ -4600,7 +4649,7 @@ impl AppWindow {
             Some("window") => OverlayKind::Window,
             _ => OverlayKind::Dialog,
         };
-        if kind == OverlayKind::Toast && self.person.notifications == settings::NotificationDelivery::System {
+        if kind == OverlayKind::Toast && self.notifies_system() {
             let note = &spec["notification"];
             let tag = format!("{}{id}", self.notification_prefix);
             self.take_notification_action(&id);
@@ -4754,10 +4803,18 @@ impl AppWindow {
         self.notification_actions.remove(index).map(|(_, action)| action)
     }
 
+    /// Takes down a system notification still waiting for a click. Returns whether there was one.
+    fn withdraw_notification(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
+        let posted = self.take_notification_action(id).is_some();
+        if posted {
+            cx.dismiss_system_notification(&format!("{}{id}", self.notification_prefix)).detach();
+        }
+        posted
+    }
+
     /// Closes an overlay; a kept window stays closed on the next start too.
     fn close_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.take_notification_action(id).is_some() {
-            cx.dismiss_system_notification(&format!("{}{id}", self.notification_prefix)).detach();
+        if self.withdraw_notification(id, cx) {
             return;
         }
         if id == "core-update-error" {
@@ -9751,6 +9808,92 @@ export default class Probe extends View {
         };
         assert_eq!(title(json!("acorn"), cx).as_deref(), Some("acorn"));
         assert_eq!(title(json!(null), cx).as_deref(), Some("Herdr"));
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn alerts_notify_the_system_in_the_background_and_toast_in_front() {
+        in_own_process("background_alerts");
+    }
+
+    #[gpui::test]
+    fn background_alerts(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("background_alerts") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id": "context", "type": "block", "content": {"tab": "active"}}));
+        cx.update(|_, cx| cx.set_app_identity("dev.herdr.test", "Herdr"));
+        let toasts = |cx: &mut gpui::VisualTestContext| view.update(cx, |this, _| this.overlays.iter().filter(|o| matches!(o.kind, super::OverlayKind::Toast)).count());
+        view.update(cx, |this, _| this.person.notifications = crate::settings::NotificationDelivery::Background);
+        // "shown" in the first tab, "hidden" in the second (not looked at).
+        view.update_in(cx, |this, window, cx| {
+            this.folders.retain(|id, _| id == "unused");
+            this.model.add_space("space", "test", "/", super::Tab::new("tab1", "", "a", "t-shown"));
+            this.model.add_tab("space", super::Tab::new("tab2", "", "b", "t-hidden"));
+            this.model.space_mut("space").unwrap().active = Some("tab1".into());
+            for addr in ["t-shown", "t-hidden"] {
+                this.live.insert(addr.into(), json!({ "status": "working", "turn": 1 }));
+            }
+            this.listed_once = true;
+            this.tend_terminals(true, window, cx);
+        });
+        let tend = |cx: &mut gpui::VisualTestContext, addr: &str, status: &str, active: bool| {
+            view.update_in(cx, |this, window, cx| {
+                this.window_active = active;
+                this.live.insert(addr.into(), json!({ "status": status, "turn": 2 }));
+                this.tend_terminals(true, window, cx);
+                this.badge
+            })
+        };
+        let tag = view.update(cx, |this, _| format!("{}{}", this.notification_prefix, crate::attention::notification_id("t-hidden")));
+
+        // In the background: a notification, not a toast; the badge counts it.
+        assert_eq!(tend(cx, "t-hidden", "blocked", false), Some(1));
+        assert_eq!(cx.delivered_system_notifications().iter().map(|n| n.tag.to_string()).collect::<Vec<_>>(), [tag.clone()]);
+        assert_eq!(toasts(cx), 0);
+        // Back to work: withdrawn, and the badge clears.
+        assert_eq!(tend(cx, "t-hidden", "working", false), Some(0));
+        assert_eq!(cx.dismissed_system_notifications(), [gpui::SharedString::from(tag.clone())]);
+        assert!(cx.delivered_system_notifications().is_empty());
+
+        // Finished in the background, then looked at once Herdr is in front.
+        assert_eq!(tend(cx, "t-hidden", "idle", false), Some(1));
+        assert_eq!(cx.delivered_system_notifications().len(), 1);
+        view.update_in(cx, |this, window, cx| {
+            this.window_active = true;
+            this.model.space_mut("space").unwrap().active = Some("tab2".into());
+            this.sync(window, cx);
+        });
+        assert!(cx.delivered_system_notifications().is_empty(), "looking at it withdraws it");
+        assert_eq!(view.update(cx, |this, _| this.badge), Some(0), "seen: no longer counted");
+
+        // In front but elsewhere: a toast, no notification.
+        let shown = cx.shown_system_notifications().len();
+        assert_eq!(tend(cx, "t-shown", "blocked", true), Some(1));
+        assert_eq!(cx.shown_system_notifications().len(), shown);
+        assert_eq!(toasts(cx), 1);
+
+        // In-app delivery: the background gets the toast too.
+        view.update(cx, |this, _| this.person.notifications = crate::settings::NotificationDelivery::InApp);
+        assert_eq!(tend(cx, "t-hidden", "blocked", false), Some(2));
+        assert_eq!(cx.shown_system_notifications().len(), shown);
+        assert_eq!(toasts(cx), 2);
+
+        // Clicking an agent's notification goes to it. A newer alert replaced the older one.
+        view.update(cx, |this, _| this.person.notifications = crate::settings::NotificationDelivery::Background);
+        for status in ["working", "blocked", "working", "blocked"] {
+            tend(cx, "t-hidden", status, false);
+        }
+        assert_eq!(cx.delivered_system_notifications().iter().map(|n| n.tag.to_string()).collect::<Vec<_>>(), [tag.clone()]);
+        view.update_in(cx, |this, window, cx| {
+            this.model.space_mut("space").unwrap().active = Some("tab1".into());
+            this.sync(window, cx);
+        });
+        cx.update(|_, cx| super::follow_notification_clicks(cx));
+        cx.simulate_system_notification_response(gpui::SystemNotificationResponse { tag: tag.into(), action_id: None });
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |this, _| this.model.active_tab().map(|c| c.id.clone())).as_deref(), Some("tab2"));
     }
 
     include!("window/pane_size_tests.rs");

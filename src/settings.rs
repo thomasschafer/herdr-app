@@ -548,6 +548,8 @@ impl Default for Person {
 pub enum NotificationDelivery {
     #[default]
     InApp,
+    /// Toasts while Herdr is in front, the OS while it isn't.
+    Background,
     System,
 }
 
@@ -1464,6 +1466,9 @@ mod tests {
         let system = parse_person(r#"{"notifications":"system"}"#).unwrap();
         assert_eq!(system.notifications, NotificationDelivery::System);
         assert_eq!(serde_json::to_value(system).unwrap()["notifications"], "system");
+        let background = parse_person(r#"{"notifications":"background"}"#).unwrap();
+        assert_eq!(background.notifications, NotificationDelivery::Background);
+        assert_eq!(serde_json::to_value(background).unwrap()["notifications"], "background");
     }
 
     #[test]

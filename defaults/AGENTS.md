@@ -986,7 +986,12 @@ What's about the user, never a look:
   (path absolute or relative to `~/.config/herdr-app`). Changes apply live,
   including the Play buttons in Settings > Alerts.
 - `notifications`: `"in_app"` (default) shows app and agent notifications as
-  toasts. `"system"` sends them to the OS. Change this live in Settings > Alerts.
+  toasts. `"system"` sends them to the OS. `"background"` shows toasts while Herdr
+  is the active window and sends them to the OS while it isn't, when an agent that
+  needs the person also bounces the macOS Dock icon once. An agent has one system
+  notification at a time, withdrawn once the person looks at that agent or it
+  moves on. Change this live in Settings > Alerts. In every mode the app icon's
+  badge (macOS) counts the agents that need the person or finished unseen.
 - `core`: the herdr-core binary to use, when it isn't where Herdr looks
   (PATH, the login shell's PATH, `~/.local/bin`, Homebrew, mise, Nix,
   cargo). Read at start.
