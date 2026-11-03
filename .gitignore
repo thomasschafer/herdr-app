@@ -3,3 +3,5 @@
 /.brain
 /AGENTS.local.md
 /node_modules
+/defaults/mods/*/gpui-kit.d.ts
+/defaults/mods/*/jsconfig.json
