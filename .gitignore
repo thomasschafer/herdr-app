@@ -5,3 +5,4 @@
 /node_modules
 /defaults/mods/*/gpui-kit.d.ts
 /defaults/mods/*/jsconfig.json
+__pycache__/
