@@ -562,8 +562,12 @@ The main ones:
   `terminal.show` fail, as do `terminal.open`/`terminal.keep` with place right/down.
   They never act on the terminal's source pane. An explicit `pane` still targets that
   model pane; composition edits belong to the mod (edit its layout instead).
-- Terminals: `terminal.open {argv?, folder?, place?, name?, type?}` (`folder` sets the
-  starting directory for tabs and right/down splits, with or without `argv`), `terminal.kill {terminal}`,
+- Terminals: `terminal.open {argv?, folder?, place?, name?, type?, parent?}` (`folder` sets the
+  starting directory for tabs and right/down splits, with or without `argv`; place
+  `peek` floats a new terminal over the tab at once, running `argv` as given and
+  closing when it exits, as a sub-agent of `parent`, default the focused pane's
+  terminal, starting where its parent is; a script that opens one from a terminal
+  passes its `$HC_TERMINAL_ID` as `parent`), `terminal.kill {terminal}`,
   `terminal.type {terminal, line}` (types plain text into a terminal the window
   shows, then Enter, as a person types it rather than as a paste: an editor in
   normal mode reads it as keys, so `{terminal: "t7", line: ":open src/main.rs"}`

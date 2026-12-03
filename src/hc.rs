@@ -400,12 +400,9 @@ impl Core {
     /// `size`: the columns and rows it starts at. `typed`: a line typed into it
     /// as it starts, then Enter (the core checks it).
     pub fn run(&self, argv: Vec<String>, cwd: Option<String>, labels: Value, on: Option<&str>, size: Option<(u16, u16)>, typed: Option<&str>) -> Result<String> {
-        let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
-        let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "labels": labels, "on": on, "keep": true});
-        // Released cores ignore unknown parameters, including when forwarding to another machine.
-        if let Some((cols, rows)) = size {
-            params["size"] = json!({"cols": cols, "rows": rows});
-        }
+        let mut params = Self::run_params(argv, cwd, on, size);
+        params["labels"] = labels;
+        params["keep"] = json!(true);
         if let Some(line) = typed {
             // An older core would start the terminal and drop the line.
             if !self.has_feature("type") {
@@ -413,6 +410,35 @@ impl Core {
             }
             params["type"] = json!(line);
         }
+        self.start(params)
+    }
+
+    /// Starts a program as a child of `parent` (on `parent`'s core), the way
+    /// `hc run --no-notify --rm` does: without a pane, ending with its parent,
+    /// and gone once it exits. No parent: a terminal of its own. Nothing
+    /// replaces it if it's lost, as nothing shows it for long.
+    pub fn run_child(&self, argv: Vec<String>, cwd: Option<String>, parent: Option<&str>, on: Option<&str>) -> Result<String> {
+        let mut params = Self::run_params(argv, cwd, on, None);
+        match parent {
+            Some(p) => params["parent"] = json!(p),
+            None => params["no_parent"] = json!(true),
+        }
+        params["no_notify"] = json!(true);
+        params["rm"] = json!(true);
+        self.start(params)
+    }
+
+    fn run_params(argv: Vec<String>, cwd: Option<String>, on: Option<&str>, size: Option<(u16, u16)>) -> Value {
+        let env = json!({"TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"});
+        let mut params = json!({"argv": argv, "cwd": cwd, "env": env, "on": on});
+        // Released cores ignore unknown parameters, including when forwarding to another machine.
+        if let Some((cols, rows)) = size {
+            params["size"] = json!({"cols": cols, "rows": rows});
+        }
+        params
+    }
+
+    fn start(&self, params: Value) -> Result<String> {
         let r = self.call("terminal.run", params)?;
         r.get("address")
             .and_then(Value::as_str)
@@ -610,8 +636,13 @@ mod tests {
 
     /// Starts a terminal through `core.run` and answers as a core would; returns the request.
     fn run_through(core: &Arc<Core>, frames: &mpsc::Receiver<Vec<u8>>, typed: Option<&'static str>) -> Value {
+        start_through(core, frames, move |c| c.run(vec!["sh".into()], Some("/tmp".into()), json!({}), None, None, typed))
+    }
+
+    /// Starts a terminal with `start` and answers as a core would; returns the request.
+    fn start_through(core: &Arc<Core>, frames: &mpsc::Receiver<Vec<u8>>, start: impl FnOnce(&Core) -> Result<String> + Send + 'static) -> Value {
         let caller = core.clone();
-        let ran = std::thread::spawn(move || caller.run(vec!["sh".into()], Some("/tmp".into()), json!({}), None, None, typed));
+        let ran = std::thread::spawn(move || start(&caller));
         let frame = frames.recv_timeout(Duration::from_secs(5)).expect("the request reached the core");
         let (_, kind, payload) = read_frame(&mut frame.as_slice()).unwrap();
         assert_eq!(kind, DATA);
@@ -634,6 +665,23 @@ mod tests {
         let err = old.run(vec![], None, json!({}), None, None, Some("hx .")).unwrap_err().to_string();
         assert!(err.contains("can't type into a new terminal"), "{err}");
         assert!(frames.try_recv().is_err(), "an older core gets nothing: it would drop the line and start a plain shell");
+    }
+
+    #[test]
+    fn a_child_terminal_starts_quietly_under_its_parent_and_goes_when_it_exits() {
+        let (core, frames) = fake_core(json!({"features": ["shell", "type"]}), false);
+        let params = start_through(&core, &frames, |c| c.run_child(vec!["lazygit".into()], Some("/src".into()), Some("t3"), None));
+        assert_eq!(params["argv"], json!(["lazygit"]));
+        assert_eq!(params["cwd"], "/src");
+        assert_eq!(params["parent"], "t3");
+        assert_eq!((params["no_notify"].as_bool(), params["rm"].as_bool()), (Some(true), Some(true)));
+        for absent in ["keep", "labels", "no_parent", "type"] {
+            assert!(params.get(absent).is_none(), "{absent}: {params}");
+        }
+
+        let params = start_through(&core, &frames, |c| c.run_child(vec![], None, None, None));
+        assert_eq!(params["no_parent"], true, "no parent given: not the core's default (the caller)");
+        assert!(params.get("parent").is_none());
     }
 
     #[test]

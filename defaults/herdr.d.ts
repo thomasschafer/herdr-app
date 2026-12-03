@@ -57,7 +57,7 @@ export function playSound(sound: string): null;
  *   tab.next, tab.prev.
  * Panes: pane.split {direction: "right" | "down", pane?, argv?, folder?, type?} (type, on any command that starts a terminal: a line typed into it as it starts, then Enter), pane.close {pane?}, pane.zoom {pane?},
  *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {direction}, pane.last (the tab's pane focused before). Pane menus get target { pane, terminal }.
- * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down", type?}, terminal.kill {terminal},
+ * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down" | "peek", type?, parent?} (peek: floats over the tab at once, argv as given, a sub-agent of parent, default the focused pane's terminal, closing when it exits), terminal.kill {terminal},
  *   terminal.type {terminal, line} (plain text typed into a shown terminal as keys, not a paste, then Enter),
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),

@@ -3077,9 +3077,16 @@ impl AppWindow {
                     Ok(typed) => typed,
                     Err(e) => return self.fail(e),
                 };
-                let r = match Self::arg(a, "place").unwrap_or("tab") {
+                let place = Self::arg(a, "place").unwrap_or("tab");
+                if place != "peek" && a.get("parent").is_some_and(|p| !p.is_null()) {
+                    return self.fail("terminal.open: parent is only for place \"peek\"");
+                }
+                let r = match place {
                     "right" => self.split(None, Axis::Row, argv, Self::owned(a, "folder"), typed, window),
                     "down" => self.split(None, Axis::Column, argv, Self::owned(a, "folder"), typed, window),
+                    "peek" if typed.is_some() => Err("terminal.open: place \"peek\" runs argv as given, with no shell to type into".into()),
+                    "peek" if a.get("name").is_some_and(|n| !n.is_null()) => Err("terminal.open: place \"peek\" makes no tab to name".into()),
+                    "peek" => self.open_peek(argv, Self::owned(a, "folder"), Self::owned(a, "parent"), window, cx),
                     _ => {
                         let name = Self::owned(a, "name")
                             .or_else(|| argv.as_ref().and_then(|v| v.first()).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()))
@@ -3669,6 +3676,37 @@ impl AppWindow {
             self.publish_shown_copies();
         }
         cx.notify();
+    }
+
+    /// A new terminal peeked over the tab at once: argv as given (none: the
+    /// machine's shell), as a sub-agent of `parent` (default: the focused
+    /// pane's terminal), so it runs on the parent's machine, belongs to its
+    /// tab and ends with it. The peek closes when the program exits. It
+    /// starts in `folder`, else where the parent is now.
+    ///
+    /// The peek attaches to the terminal's stream directly, so it needn't wait
+    /// for the core's listing to name the terminal, as terminal.peek must.
+    fn open_peek(&mut self, argv: Option<Vec<String>>, folder: Option<String>, parent: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Value, String> {
+        let parent = parent.or_else(|| self.model.focused_pane().and_then(|p| self.model.address_of(&p)));
+        if let Some(p) = &parent
+            && !self.live.contains_key(p)
+        {
+            return Err(format!("no running terminal {p:?}"));
+        }
+        let (on, local_parent) = match parent.as_deref().map(|p| p.split_once('/').map_or((None, p), |(m, t)| (Some(m), t))) {
+            Some((on, t)) => (on.map(str::to_owned), Some(t)),
+            None => (self.model.active_space().and_then(|s| s.machine.clone()), None),
+        };
+        self.require_document(on.as_deref())?;
+        let space = self.model.active_space().map(|s| s.id.clone());
+        let cwd = folder
+            .or_else(|| parent.as_ref().and_then(|p| self.cwds.get(p).cloned()))
+            .or_else(|| space.map(|s| self.folder_for(&s)))
+            .or_else(|| on.is_none().then(home));
+        let addr = self.core.run_child(argv.unwrap_or_default(), cwd, local_parent, on.as_deref())
+            .map_err(|e| format!("cannot start a terminal: {e:#}"))?;
+        self.peek_terminal(&addr, window, cx);
+        Ok(json!({ "terminal": addr }))
     }
 
     fn peek_terminal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
