@@ -73,6 +73,10 @@ including when `--argv` supplies a program. Without `--folder`, it follows the
 focused terminal's folder. If an inherited local folder was deleted, new spaces,
 tabs and splits retry in that machine's home. An explicit invalid folder
 still fails.
+focused terminal's folder.
+`terminal.open --place peek --parent "$HC_TERMINAL_ID" --argv '["lazygit"]'`
+floats a program over the tab at once, as a sub-agent of the calling terminal,
+closing when it exits.
 `hc machine ls` lists machines. Use `hc run --on vps ...`, `hc exec --on vps ...`
 and `hc file ... --on vps ...` for remote work, not your local file tools.
 

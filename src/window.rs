@@ -468,6 +468,8 @@ enum LaunchTarget {
     Space { name: String, tab_name: String },
     Tab { name: String },
     Split { target: String, axis: Axis },
+    /// Over the tab, as a sub-agent of `parent` (its address on the launch's machine).
+    Peek { parent: Option<String> },
 }
 
 struct TerminalLaunch {
@@ -3031,6 +3033,7 @@ impl AppWindow {
         let display = crate::terminal::initial_display(window);
         let name = name.to_owned();
         self.pending_launches.insert(launch.pane.clone());
+        let peek = matches!(launch.target, LaunchTarget::Peek { .. });
         let job = cx.background_executor().spawn(async move {
             let on = launch.machine.as_deref();
             let argv = launch.argv.as_deref().unwrap_or_default();
@@ -3041,10 +3044,13 @@ impl AppWindow {
                 "herdr.launch": launch.pane,
             });
             let result = run_following_folder(launch.cwd.clone(), launch.follow, on, |cwd| {
-                let run = |argv, cwd| core.run(argv, cwd, labels.clone(), on, launch.size, display.clone(), launch.typed.as_deref());
+                let run = |argv, cwd| match &launch.target {
+                    LaunchTarget::Peek { parent } => core.run_child(argv, cwd, parent.as_deref(), on, display.clone()),
+                    _ => core.run(argv, cwd, labels.clone(), on, launch.size, display.clone(), launch.typed.as_deref()),
+                };
                 match run(argv.to_vec(), cwd.clone()) {
                     // A machine without sh may have PowerShell instead.
-                    Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh")
+                    Err(e) if !peek && on.is_some() && argv.first().map(String::as_str) == Some("sh")
                         && crate::hc::error_kind(&e) == Some("spawn_failed")
                         && format!("{e:#}").contains("not found") =>
                     {
@@ -3068,6 +3074,12 @@ impl AppWindow {
                         this.commit_launch(launch, &address, cwd, revision == this.navigation_revision)
                     };
                     match committed {
+                        Ok(value) if peek => {
+                            // It attaches to the terminal's stream directly, so it needn't wait for
+                            // the core's listing to name the terminal, as terminal.peek must.
+                            this.peek_terminal(&address, window, cx);
+                            Ok(value)
+                        }
                         Ok(value) => {
                             this.sync_with_launch(Some(fresh), window, cx);
                             this.flush_documents(false, window, cx);
@@ -3139,6 +3151,7 @@ impl AppWindow {
                 }
                 json!({ "pane": pane, "terminal": address })
             }
+            LaunchTarget::Peek { .. } => return Ok(json!({ "terminal": address })),
         };
         self.born.borrow_mut().insert(address.to_owned(), Instant::now());
         // Follow the launch folder until the first live folder report arrives.
@@ -3276,6 +3289,35 @@ impl AppWindow {
         Ok(TerminalLaunch {
             target: LaunchTarget::Split { target, axis },
             machine: on, space, tab: ctx, pane: new, focus: true, argv, cwd, follow, size, typed: None,
+        })
+    }
+
+    /// A new terminal peeked over the tab as soon as it runs: argv as given
+    /// (none: the machine's shell), as a sub-agent of `parent` (default: the
+    /// focused pane's terminal), so it runs on the parent's machine, belongs to
+    /// its tab and ends with it. The peek closes when the program exits. It
+    /// starts in `folder`, else where the parent is now.
+    fn prepare_peek(&mut self, argv: Option<Vec<String>>, folder: Option<String>, parent: Option<String>) -> Result<TerminalLaunch, String> {
+        let parent = parent.or_else(|| self.model.focused_pane().and_then(|p| self.model.address_of(&p)));
+        if let Some(p) = &parent
+            && !self.live.contains_key(p)
+        {
+            return Err(format!("no running terminal {p:?}"));
+        }
+        let (on, local_parent) = match parent.as_deref().map(|p| p.split_once('/').map_or((None, p), |(m, t)| (Some(m), t))) {
+            Some((on, t)) => (on.map(str::to_owned), Some(t.to_owned())),
+            None => (self.model.active_space().and_then(|s| s.machine.clone()), None),
+        };
+        let space = self.model.active_space().map(|s| s.id.clone());
+        let follow = folder.is_none();
+        let cwd = folder
+            .or_else(|| parent.as_ref().and_then(|p| self.cwds.get(p).cloned()))
+            .or_else(|| space.as_ref().map(|s| self.folder_for(s)))
+            .unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
+        Ok(TerminalLaunch {
+            pane: self.model.fresh_id_on("p", on.as_deref()),
+            target: LaunchTarget::Peek { parent: local_parent },
+            machine: on, space: space.unwrap_or_default(), tab: String::new(), focus: false, argv, cwd, follow, size: None, typed: None,
         })
     }
 
@@ -3726,7 +3768,15 @@ impl AppWindow {
             "terminal.open" => {
                 let folder = Self::owned(args, "folder");
                 let argv = Self::argv(args);
-                match Self::arg(args, "place").unwrap_or("tab") {
+                let place = Self::arg(args, "place").unwrap_or("tab");
+                let given = |k: &str| args.get(k).is_some_and(|v| !v.is_null());
+                if place != "peek" && given("parent") {
+                    return Err("terminal.open: parent is only for place \"peek\"".into());
+                }
+                match place {
+                    "peek" if given("type") => return Err("terminal.open: place \"peek\" runs argv as given, with no shell to type into".into()),
+                    "peek" if given("name") => return Err("terminal.open: place \"peek\" makes no tab to name".into()),
+                    "peek" => self.prepare_peek(argv, folder, Self::owned(args, "parent"))?,
                     "right" => self.prepare_split(None, Axis::Row, argv, folder, window)?,
                     "down" => self.prepare_split(None, Axis::Column, argv, folder, window)?,
                     _ => {
@@ -9008,6 +9058,60 @@ export default class extends View {
             assert_eq!(this.model.focused_pane().as_deref(), Some("pb"));
             assert_eq!((this.veil(Some(0.5), "pa"), this.veil(Some(0.5), "pb")), (None, None), "a zoomed tab isn't veiled");
         }));
+    }
+
+    #[test]
+    fn a_peeked_program_starts_under_its_parent_and_opens_over_the_tab() {
+        in_own_process("peek_launch");
+    }
+
+    #[gpui::test]
+    fn peek_launch(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("peek_launch") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"context","type":"block","content":{"tab":"active"}}));
+        let (send, requests) = std::sync::mpsc::channel();
+        let core = crate::hc::with_test_rpc(move |request| {
+            Some(Ok(match request["method"].as_str() {
+                Some("terminal.run") => {
+                    send.send(request["params"].clone()).unwrap();
+                    json!({"address":"t9"})
+                }
+                Some("terminal.attach") => json!({"channel":1}),
+                _ => json!({}),
+            }))
+        });
+        view.update(cx, |this, _| {
+            this.core = core;
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("space", "test", "/src", super::Tab::new("tab", "", "pane", "t1"));
+            this.live.insert("t1".into(), json!({}));
+            this.cwds.insert("t1".into(), "/src/api".into());
+        });
+        let open = |args: serde_json::Value, cx: &mut gpui::VisualTestContext| {
+            let result = view.update_in(cx, |this, window, cx| this.run_as("terminal.open", args, false, window, cx));
+            cx.run_until_parked();
+            result
+        };
+        for (args, error) in [
+            (json!({"place":"peek","type":"ls"}), "no shell to type into"),
+            (json!({"place":"peek","name":"git"}), "makes no tab to name"),
+            (json!({"place":"tab","parent":"t1"}), "only for place"),
+            (json!({"place":"peek","parent":"t7"}), "no running terminal"),
+        ] {
+            let result = open(args.clone(), cx);
+            assert!(result["error"].as_str().is_some_and(|e| e.contains(error)), "{args}: {result}");
+        }
+        assert!(requests.try_recv().is_err(), "a bad request starts nothing");
+
+        open(json!({"place":"peek","argv":["lazygit"]}), cx);
+        let params = requests.try_recv().unwrap();
+        assert_eq!((&params["argv"], &params["cwd"], &params["parent"]), (&json!(["lazygit"]), &json!("/src/api"), &json!("t1")));
+        assert_eq!((params["rm"].as_bool(), params["no_notify"].as_bool()), (Some(true), Some(true)));
+        view.update(cx, |this, _| {
+            assert!(this.overlays.iter().any(|o| o.id == "terminal-peek"));
+            assert_eq!(this.model.tabs().count(), 1, "no tab of its own");
+        });
     }
 
     #[test]

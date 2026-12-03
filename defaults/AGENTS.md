@@ -844,8 +844,12 @@ The main ones:
   children and keeps children started with `--outlive-parent` running.
   On cores older than 0.1.13, Herdr ends hidden children too, stopping at
   children with a pane or `herdr.space` label.
-- Terminals: `terminal.open {argv?, folder?, place?, name?, type?}` (`folder` sets the
-  starting directory for tabs and right/down splits, with or without `argv`),
+- Terminals: `terminal.open {argv?, folder?, place?, name?, type?, parent?}` (`folder` sets the
+  starting directory for tabs and right/down splits, with or without `argv`; place
+  `peek` floats a new terminal over the tab at once, running `argv` as given and
+  closing when it exits, as a sub-agent of `parent`, default the focused pane's
+  terminal, starting where its parent is; a script that opens one from a terminal
+  passes its `$HC_TERMINAL_ID` as `parent`),
   `terminal.kill {terminal}` (ends the sub-agent tree, stopping at children with a
   pane or `herdr.space` label; core still applies parent-lifetime rules),
   `terminal.type {terminal, line}` (types plain text into a terminal the window
