@@ -19,7 +19,7 @@ Mods can add their own actions, which are not listed here.
 
 ## `space.new`
 
-Make a space: its name (default: none, so it's called after where its first terminal is), the folder its terminals start in (default: the focused terminal's), its first tab's name (default: none, so it's called by its number), optionally an agent (argv) and its first message (task), and the machine it lives on (`hc machine ls`; default the focused space's machine for keys and clicks, this computer for scripts; empty string: this computer; its terminals start in that machine's home unless folder). It is shown at once; focus false keeps the shown space and tab (with no space shown, the new space is shown).
+Make a space: its name (default: none, so it's called after where its first terminal is), the folder its terminals start in (default: the focused terminal's), its first tab's name (default: none, so it's called by its number), optionally an agent (argv) and its first message (task), and the machine it lives on (`hc machine ls`; default the focused space's machine for keys and clicks, this computer for scripts; empty string: this computer; its terminals start in that machine's home unless folder), and `type`, a line typed into its terminal as it starts, then Enter (a shell runs it once ready, keeps it in its history and stays when it ends). It is shown at once; focus false keeps the shown space and tab (with no space shown, the new space is shown).
 
 | Argument | Required |
 |---|---|
@@ -29,8 +29,8 @@ Make a space: its name (default: none, so it's called after where its first term
 | `argv` | no |
 | `task` | no |
 | `machine` | no |
-| `focus` | no |
 | `type` | no |
+| `focus` | no |
 
 ## `space.close`
 
@@ -61,7 +61,7 @@ Move a space to a position (1 = first).
 
 ## `tab.new`
 
-Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task), and `type`, a line typed into its terminal as it starts, then Enter (a shell runs it once ready, keeps it in its history and stays when it ends); argv runs in your shell, which stays when it exits, unless `stay` is false: then argv runs as given, without a shell, and its tab closes when it exits; or with a mod as its only pane (`mod`, its `props`: a file, a board). With no space open, a person's new tab starts a space (as space.new).
+Make a tab in a space (default: the selected one; name default: none, so it's called by its number) with a terminal in folder (default: the focused terminal's), optionally an agent (argv) and its first message (task), and `type`, a line typed into its terminal as it starts, then Enter (a shell runs it once ready, keeps it in its history and stays when it ends); argv runs in your shell, which stays when it exits, unless `stay` is false: then argv runs as given, without a shell, and its tab closes when it exits; or with a mod as its only pane (`mod`, its `props`: a file, a board). It is shown at once; focus false adds it last in its space and keeps the shown space and the target space's selected tab. With no space open, a person's new tab starts a space (as space.new).
 
 | Argument | Required |
 |---|---|
@@ -128,7 +128,7 @@ Close a pane and end its terminal.
 
 ## `terminal.open`
 
-Start a terminal in folder: as a new tab (place "tab", default), or "right"/"down" of the focused pane; `type`, a line typed into its terminal as it starts, then Enter (a shell runs it once ready, keeps it in its history and stays when it ends).
+Start a terminal in folder: as a new tab (place "tab", default), "right"/"down" of the focused pane, or "peek": over the tab at once, running argv as given and closing when it exits, as a sub-agent of parent (default: the focused pane's terminal) that starts where its parent is; `type`, a line typed into its terminal as it starts, then Enter (a shell runs it once ready, keeps it in its history and stays when it ends; not with peek).
 
 | Argument | Required |
 |---|---|
@@ -137,6 +137,7 @@ Start a terminal in folder: as a new tab (place "tab", default), or "right"/"dow
 | `place` | no |
 | `name` | no |
 | `type` | no |
+| `parent` | no |
 
 ## `terminal.keep`
 
@@ -373,6 +374,12 @@ Copy the focused terminal's selection. With nothing selected, that key goes to t
 
 No arguments.
 
+## `terminal.copy_mode`
+
+Copy mode in the focused terminal: vim keys move over its text and scrollback (h j k l, w b e, 0 ^ $, g G, H M L, { }, ctrl+u/d/b/f), v or V select, / and ? search (n, N), y or Enter copy and leave, Escape or q leave. keys.json's `copy_mode` section binds keys while it's on.
+
+No arguments.
+
 ## `terminal.scroll`
 
 Scroll a terminal's view of its history (default: the focused one). Give exactly one of: lines (a whole number; negative goes up, toward history), pages (a number, fractions allowed; one page is the terminal's rows), to: "top" (oldest history) or "bottom" (the live screen). This scrolls Herdr's view, not the program.
@@ -392,11 +399,6 @@ Send one key in keys.json syntax, such as ctrl-b, to a terminal (default: the fo
 |---|---|
 | `keys` | yes |
 | `terminal` | no |
-## `terminal.copy_mode`
-
-Copy mode in the focused terminal: vim keys move over its text and scrollback (h j k l, w b e, 0 ^ $, g G, H M L, { }, ctrl+u/d/b/f), v or V select, / and ? search (n, N), y or Enter copy and leave, Escape or q leave. keys.json's `copy_mode` section binds keys while it's on.
-
-No arguments.
 
 ## `terminal.paste`
 
@@ -575,12 +577,6 @@ Draft feedback for the person to review and send (from: person or agent).
 ## `app.palette`
 
 Toggle the command palette: every command by name, with its key; calling again closes it.
-
-No arguments.
-
-## `app.test_notification`
-
-Post a system notification now, to check Herdr may show them (macOS only; it asks the first time).
 
 No arguments.
 

@@ -59,20 +59,25 @@ export function playSound(sound: string): null;
  * the call returns; terminal.keep/park finish in the background and toast on failure.
  * A rename without a name is asked for;
  * "" gives the space or tab Herdr's automatic name again. The main ones:
- * Spaces: space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}, space.close {id?}, space.rename {id?, name},
- *   space.move {id, index}, space.select {index | id}, space.next, space.prev.
- * Tabs: tab.new {name?, space?, folder?, argv?, task?, focus?} (argv: an agent, task: its first message)
+ * Spaces: space.new {name?, folder?, tab?, argv?, task?, machine?, type?, focus?}, space.close {id?}, space.rename {id?, name},
+ *   space.move {id, index}, space.select {index | id}, space.next, space.prev, space.last (the one shown before).
+ * Tabs: tab.new {name?, space?, folder?, argv?, task?, type?, stay?, focus?} (argv: an agent, task: its first message;
+ *   stay: false runs argv as given, without a shell, and closes the tab when it exits)
  *   or {name?, space?, mod, props?, focus?} (a tab whose only pane is a mod),
  *   tab.close {id?}, tab.rename {id?, name}, tab.move {id?, index | by} (by: -1 left, 1 right, wrapping), tab.select {index | id},
  *   tab.next, tab.prev.
  * New spaces and tabs take focus by default. Boolean focus: false keeps the shown
  * space, selected tab and keyboard focus; background tabs are appended in creation order.
  * With no space shown, a new space is shown even with focus: false.
- * Panes: pane.split {direction: "right" | "down", pane?}, pane.close {pane?}, pane.zoom {pane?}, pane.rename {pane?, name},
+ * type, on any command that starts a terminal: a line typed into it as it starts, then Enter.
+ * Panes: pane.split {direction: "right" | "down", pane?, argv?, folder?, type?}, pane.close {pane?}, pane.zoom {pane?}, pane.rename {pane?, name},
  *   pane.resize {direction, pane?, px?},
- *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target}.
+ *   pane.focus {pane | terminal}, pane.go {direction}, pane.swap {pane?, direction | target},
+ *   pane.last (the tab's pane focused before).
  *   Pane menus get target { pane, terminal }.
- * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down"}, terminal.kill {terminal},
+ * Terminals: terminal.open {argv?, folder?, place?: "tab" | "right" | "down" | "peek", type?, parent?} (peek: floats over the tab,
+ *   argv as given, a sub-agent of parent, default the focused pane's terminal, closing when it exits), terminal.kill {terminal},
+ *   terminal.type {terminal, line} (plain text typed into a shown terminal as keys, not a paste, then Enter),
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
  *   terminal.peek {terminal} (peek over the tab, with keep-as-tab and close),
@@ -82,7 +87,8 @@ export function playSound(sound: string): null;
  *     With to, the view follows the exact moving end. Line mode with to covers whole screen rows,
  *     including blank and soft-wrapped rows. Without to, word and line act like double and triple click.
  *   terminal.adjust_selection {terminal?, direction: "left" | "right" | "up" | "down" | "page_up" | "page_down" | "home" | "end" | "line_start" | "line_end"} (moves the inclusive moving end; view follows; fails without selection).
- *   terminal.clear_selection {terminal?}. No default keys or built-in copy mode.
+ *   terminal.clear_selection {terminal?}. No default keys.
+ *   terminal.copy_mode (vim keys over the text and scrollback, v/V select, / ? search, y copies).
  *   terminal.select_all {terminal?} (whole screen and scrollback, or only the alternate screen; Cmd+A on macOS).
  *   terminal.right_click {to: "program" | "menu", terminal?} (right-clicks to a program that takes the mouse; Shift: the menu).
  *   terminal.scroll {lines | pages | to: "top" | "bottom", terminal?} (Herdr's view of the history: negative goes up; pages may be fractional).
@@ -540,10 +546,11 @@ export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"han
  * The exported View may implement async close(cx) for bounded final cleanup. */
 export function props(): any;
 
-/** Reads a value every mod can see (persisted). */
+/** Reads a value every mod can see (persisted). Live: a copy that read a key
+ *  (in render, a callback or a child) re-renders when that key changes. */
 export function shared(key: string): unknown;
 
-/** Sets a shared value; every mod re-renders so it can react. */
+/** Sets a shared value; the copies that read that key re-render so they can react. */
 export function setShared(key: string, value: unknown): null;
 
 /**
